@@ -1,0 +1,13 @@
+Hard Guard Security includes a browser bundle derived from qrcode-terminal 0.12.0 vendor/QRCode.
+
+qrcode-terminal
+Copyright contributors Gord Tanner and Michael Brooks
+License: Apache License 2.0
+Source: https://github.com/gtanner/qrcode-terminal
+
+The bundled vendor implementation is based on QRCode for JavaScript:
+Copyright (c) 2009 Kazuhiko Arase
+License: MIT
+Source: https://github.com/kazuhikoarase/qrcode-generator
+
+QR Code is a registered trademark of DENSO WAVE INCORPORATED.

@@ -311,6 +311,9 @@ final class WPGUARD_Activator {
 		if ( false === get_option( WPGUARD_Settings::OPTION, false ) ) {
 			add_option( WPGUARD_Settings::OPTION, WPGUARD_Settings::defaults(), '', false );
 		}
+		if ( false === get_option( 'wpguard_live_traffic_monitor', false ) ) {
+			add_option( 'wpguard_live_traffic_monitor', '', '', true );
+		}
 		$stored_settings = WPGUARD_Settings::get_all();
 		$raw_settings = get_option( WPGUARD_Settings::OPTION, array() );
 		$settings_changed = false;
@@ -385,6 +388,8 @@ final class WPGUARD_Activator {
 		WPGUARD_Server_Rules_Guard::remove_upload_shield();
 		WPGUARD_System_Tweaks::remove_managed_rules();
 		WPGUARD_SSL::remove_redirect_rules();
+		delete_option( 'wpguard_live_traffic_monitor' );
+		delete_transient( 'wpguard_live_traffic_visitors' );
 		delete_option( 'rewrite_rules' );
 	}
 

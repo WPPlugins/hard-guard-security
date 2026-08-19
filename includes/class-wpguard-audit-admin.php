@@ -48,6 +48,8 @@ final class WPGUARD_Audit_Admin {
 		$tabs = array(
 			'overview'       => __( 'Overview', 'hard-guard-security' ),
 			'login-security' => __( 'Logins & IP blocks', 'hard-guard-security' ),
+			'active-sessions'=> __( 'Active Sessions', 'hard-guard-security' ),
+			'live-traffic'   => __( 'Live Traffic', 'hard-guard-security' ),
 			'events'         => __( 'Events', 'hard-guard-security' ),
 		);
 		if ( current_user_can( 'wpguard_manage_audit_log' ) ) {
@@ -78,6 +80,10 @@ final class WPGUARD_Audit_Admin {
 				$this->overview();
 			} elseif ( 'login-security' === $tab ) {
 				$this->login_security();
+			} elseif ( 'active-sessions' === $tab ) {
+				$this->active_sessions();
+			} elseif ( 'live-traffic' === $tab ) {
+				$this->live_traffic();
 			} elseif ( 'events' === $tab ) {
 				$this->events();
 			} elseif ( 'alert-rules' === $tab ) {
@@ -90,6 +96,135 @@ final class WPGUARD_Audit_Admin {
 				$this->settings_page();
 			}
 			?>
+		</div>
+		<?php
+	}
+
+
+	private function active_sessions(): void {
+		$user_ids = get_users( array( 'fields' => 'ids', 'meta_key' => 'session_tokens', 'number' => -1 ) );
+		$rows = array();
+		$users_with_sessions = array();
+		$admin_sessions = 0;
+		$multiple_accounts = 0;
+		$now = time();
+
+		foreach ( array_unique( array_map( 'absint', (array) $user_ids ) ) as $user_id ) {
+			if ( $user_id < 1 ) {
+				continue;
+			}
+			$user = get_userdata( $user_id );
+			if ( ! $user instanceof WP_User ) {
+				continue;
+			}
+			$manager = WP_Session_Tokens::get_instance( $user_id );
+			$sessions = $manager->get_all();
+			$valid_count = 0;
+			foreach ( (array) $sessions as $session ) {
+				if ( ! is_array( $session ) || (int) ( $session['expiration'] ?? 0 ) <= $now ) {
+					continue;
+				}
+				$valid_count++;
+				$roles = (array) $user->roles;
+				$role = ! empty( $roles ) ? (string) reset( $roles ) : '';
+				if ( in_array( 'administrator', $roles, true ) ) {
+					$admin_sessions++;
+				}
+				$rows[] = array(
+					'user'       => $user,
+					'role'       => $role,
+					'ip'         => isset( $session['ip'] ) ? WPGUARD_IP::normalize( (string) $session['ip'] ) : '',
+					'device'     => WPGUARD_Live_Traffic::describe_user_agent( isset( $session['ua'] ) ? (string) $session['ua'] : '' ),
+					'login'      => (int) ( $session['login'] ?? 0 ),
+					'expiration' => (int) ( $session['expiration'] ?? 0 ),
+				);
+			}
+			if ( $valid_count > 0 ) {
+				$users_with_sessions[ $user_id ] = true;
+			}
+			if ( $valid_count > 1 ) {
+				$multiple_accounts++;
+			}
+		}
+
+		usort(
+			$rows,
+			static function ( array $a, array $b ): int {
+				return (int) $b['login'] <=> (int) $a['login'];
+			}
+		);
+		?>
+		<div class="wpguard-cards wpguard-audit-summary wpguard-session-summary">
+			<div class="wpguard-card"><strong><?php echo esc_html( number_format_i18n( count( $rows ) ) ); ?></strong><span><?php esc_html_e( 'Active sessions', 'hard-guard-security' ); ?></span></div>
+			<div class="wpguard-card"><strong><?php echo esc_html( number_format_i18n( count( $users_with_sessions ) ) ); ?></strong><span><?php esc_html_e( 'Logged-in users', 'hard-guard-security' ); ?></span></div>
+			<div class="wpguard-card"><strong><?php echo esc_html( number_format_i18n( $admin_sessions ) ); ?></strong><span><?php esc_html_e( 'Administrator sessions', 'hard-guard-security' ); ?></span></div>
+			<div class="wpguard-card"><strong><?php echo esc_html( number_format_i18n( $multiple_accounts ) ); ?></strong><span><?php esc_html_e( 'Accounts with multiple sessions', 'hard-guard-security' ); ?></span></div>
+		</div>
+		<section class="wpguard-panel">
+			<h2><?php esc_html_e( 'Currently valid WordPress login sessions', 'hard-guard-security' ); ?></h2>
+			<p><?php esc_html_e( 'This screen is informational only. Hard Guard Security reads existing WordPress session data only when you open this tab; it does not continuously scan sessions in the background.', 'hard-guard-security' ); ?></p>
+			<p class="description"><?php esc_html_e( 'A valid login session means the browser can remain signed in until the session expires. It does not necessarily mean the person is actively viewing the site at this exact moment.', 'hard-guard-security' ); ?></p>
+			<p><a class="button" href="<?php echo esc_url( admin_url( 'admin.php?page=wpguard-logs&tab=active-sessions' ) ); ?>"><?php esc_html_e( 'Refresh sessions', 'hard-guard-security' ); ?></a></p>
+		</section>
+		<section class="wpguard-panel wpguard-table-wrap">
+			<table class="widefat striped wpguard-active-sessions-table">
+				<thead><tr>
+					<th><?php esc_html_e( 'User', 'hard-guard-security' ); ?></th>
+					<th><?php esc_html_e( 'Role', 'hard-guard-security' ); ?></th>
+					<th><?php esc_html_e( 'IP address', 'hard-guard-security' ); ?></th>
+					<th><?php esc_html_e( 'Device / browser', 'hard-guard-security' ); ?></th>
+					<th><?php esc_html_e( 'Logged in', 'hard-guard-security' ); ?></th>
+					<th><?php esc_html_e( 'Expires', 'hard-guard-security' ); ?></th>
+				</tr></thead>
+				<tbody>
+				<?php if ( empty( $rows ) ) : ?>
+					<tr><td colspan="6"><?php esc_html_e( 'No valid WordPress login sessions were found.', 'hard-guard-security' ); ?></td></tr>
+				<?php else : foreach ( $rows as $row ) : $user = $row['user']; ?>
+					<tr>
+						<td><strong><?php echo esc_html( (string) $user->user_login ); ?></strong><?php if ( '' !== (string) $user->display_name && (string) $user->display_name !== (string) $user->user_login ) : ?><small><?php echo esc_html( (string) $user->display_name ); ?></small><?php endif; ?></td>
+						<td><?php echo esc_html( '' !== (string) $row['role'] ? ucfirst( str_replace( '_', ' ', (string) $row['role'] ) ) : '—' ); ?></td>
+						<td><code><?php echo esc_html( '' !== (string) $row['ip'] ? (string) $row['ip'] : '—' ); ?></code></td>
+						<td><?php echo esc_html( (string) $row['device'] ); ?></td>
+						<td><?php echo $row['login'] > 0 ? esc_html( wp_date( 'Y-m-d H:i:s', (int) $row['login'] ) ) : '—'; ?></td>
+						<td><?php echo $row['expiration'] > 0 ? esc_html( wp_date( 'Y-m-d H:i:s', (int) $row['expiration'] ) ) : '—'; ?></td>
+					</tr>
+				<?php endforeach; endif; ?>
+				</tbody>
+			</table>
+		</section>
+		<?php
+	}
+
+	private function live_traffic(): void {
+		WPGUARD_Live_Traffic::activate_monitor();
+		$nonce = wp_create_nonce( 'wpguard_live_traffic' );
+		?>
+		<div id="wpguard-live-traffic" class="wpguard-live-traffic" data-nonce="<?php echo esc_attr( $nonce ); ?>">
+			<div class="wpguard-cards wpguard-audit-summary wpguard-live-summary">
+				<div class="wpguard-card"><strong data-live-total>0</strong><span><?php esc_html_e( 'Visitors online', 'hard-guard-security' ); ?></span></div>
+				<div class="wpguard-card"><strong data-live-guests>0</strong><span><?php esc_html_e( 'Guests', 'hard-guard-security' ); ?></span></div>
+				<div class="wpguard-card"><strong data-live-users>0</strong><span><?php esc_html_e( 'Logged-in users', 'hard-guard-security' ); ?></span></div>
+				<div class="wpguard-card"><strong class="wpguard-live-dot">●</strong><span><?php esc_html_e( 'On-demand monitoring', 'hard-guard-security' ); ?></span></div>
+			</div>
+			<section class="wpguard-panel">
+				<div class="wpguard-live-heading">
+					<div><h2><?php esc_html_e( 'Visitors viewing the website now', 'hard-guard-security' ); ?></h2><p><?php esc_html_e( 'Live monitoring runs only while this tab remains open. After you leave the tab, collection stops automatically within about 40 seconds and no Live Traffic history is kept.', 'hard-guard-security' ); ?></p></div>
+					<span class="wpguard-live-status" data-live-status><?php esc_html_e( 'Starting…', 'hard-guard-security' ); ?></span>
+				</div>
+				<p class="description"><?php esc_html_e( 'Visitors appear after they load or navigate to a WordPress-rendered page while monitoring is active. Full-page caches or reverse proxies can bypass WordPress, so some cached page views may not appear. Sensitive query parameters are redacted.', 'hard-guard-security' ); ?></p>
+			</section>
+			<section class="wpguard-panel wpguard-table-wrap">
+				<table class="widefat striped wpguard-live-traffic-table">
+					<thead><tr>
+						<th><?php esc_html_e( 'Visitor', 'hard-guard-security' ); ?></th>
+						<th><?php esc_html_e( 'IP address', 'hard-guard-security' ); ?></th>
+						<th><?php esc_html_e( 'Current page', 'hard-guard-security' ); ?></th>
+						<th><?php esc_html_e( 'Device / browser', 'hard-guard-security' ); ?></th>
+						<th><?php esc_html_e( 'Last activity', 'hard-guard-security' ); ?></th>
+					</tr></thead>
+					<tbody data-live-rows><tr><td colspan="5"><?php esc_html_e( 'Waiting for visitors to load or navigate to a page…', 'hard-guard-security' ); ?></td></tr></tbody>
+				</table>
+			</section>
 		</div>
 		<?php
 	}

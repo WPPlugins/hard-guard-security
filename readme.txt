@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.16.2
+Stable tag: 1.17.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -26,6 +26,7 @@ Main features:
 * Per-user methods, role policies, setup grace periods, recovery codes, and administrator reset.
 * Application Password policies, inventory, revocation, inactivity cleanup, and security alerts.
 * Searchable Audit Log with severity, category, action, result, retention, alert rules, CSV/JSON export, redaction, and Multisite aggregation.
+* Read-only Active Sessions view loaded only when opened, plus on-demand Live Traffic that runs only while an administrator is watching the tab and keeps no traffic history.
 * Quick and Full malware scans performed locally with scan history, SHA-256 ignore rules, quarantine, and restoration.
 * Optional read-only Database Malware Scanner for manual Quick/Full scans with separate SQL findings and context-aware behavioural heuristics.
 * Full and Automatic scans include a separate Vulnerabilities & updates stage for WordPress Core, plugins, and themes.
@@ -123,6 +124,8 @@ Hard Guard Security stores security data locally. Depending on enabled modules, 
 
 Known password, token, nonce, cookie, authorization, and API-key fields are redacted before Audit Log storage. Plaintext Application Passwords and their hashes are not written to Hard Guard Security logs. TOTP secrets and SMTP passwords are encrypted when Sodium or OpenSSL is available; recovery codes are stored as one-way hashes.
 
+Active Sessions reads existing WordPress login-session metadata only when an authorized administrator opens that tab. Live Traffic is temporary and on-demand: while the tab is open, short browser heartbeats can contain the resolved IP address, logged-in WordPress identity when applicable, current page path, user agent, and last-seen time. This temporary state is not added to Audit Log history and expires shortly after monitoring stops. Sensitive query parameters are redacted.
+
 Retention controls are available for Audit Log, Antispam, scanner history, and other records. WordPress privacy-policy suggestions are added under Settings > Privacy. Personal-data export and erasure callbacks are registered under Tools > Export Personal Data and Tools > Erase Personal Data. Erasure removes user-specific plugin metadata and matching antispam and lockout records, while matching Audit Log events are anonymized so non-personal security metadata can be retained.
 
 Quarantined files remain on the server until restored, manually deleted, or removed during uninstall when complete cleanup is enabled. Scanner file contents and Database Malware Scanner content are not uploaded to an external malware-scanning service. Vulnerability matching also remains local: Hard Guard downloads a signed public database but does not upload installed plugin/theme inventory, versions, scan results, file names, or file contents.
@@ -179,6 +182,12 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+
+= 1.17.0 =
+* Added an optional Data hiding setting to disable public RSS and Atom feeds, remove feed discovery links, and return 404 for feed requests.
+* Added read-only Active Sessions view under Audit Log. Session data is loaded only when the tab is opened.
+* Added lightweight on-demand Live Traffic. Monitoring starts only while the Live Traffic tab is open, keeps no traffic history, and stops automatically shortly after the tab is closed.
+* Live Traffic shows guest/logged-in status, resolved IP, current page, browser/device, and last activity; sensitive query parameters are redacted.
 
 = 1.16.2 =
 - Reduced malware-scanner false positives in risky `.htaccess` `FilesMatch` analysis by evaluating each block independently and ignoring comment-only public grants.

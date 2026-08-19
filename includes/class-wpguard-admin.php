@@ -101,6 +101,18 @@ final class WPGUARD_Admin {
 		}
 		if ( false !== strpos( $hook, 'wpguard-logs' ) ) {
 			wp_enqueue_script( 'wpguard-audit-log', WPGUARD_URL . 'assets/admin-audit-log.js', array(), WPGUARD_VERSION, true );
+			wp_localize_script( 'wpguard-audit-log', 'wpguardAuditLog', array(
+				'liveTraffic' => array(
+					'loggedInUser' => __( 'Logged-in user', 'hard-guard-security' ),
+					'guest'        => __( 'Guest', 'hard-guard-security' ),
+					'now'          => __( 'Now', 'hard-guard-security' ),
+					'secondsAgo'   => __( '%d sec ago', 'hard-guard-security' ),
+					'liveRefresh'  => __( 'Live · auto refresh', 'hard-guard-security' ),
+					'noVisitors'   => __( 'No visitors have loaded or navigated to a monitored page in the last 45 seconds.', 'hard-guard-security' ),
+					'unknownDevice'=> __( 'Unknown device', 'hard-guard-security' ),
+					'interrupted'  => __( 'Connection interrupted', 'hard-guard-security' ),
+				),
+			) );
 		}
 		if ( false !== strpos( $hook, 'wpguard-tweaks' ) ) {
 			wp_enqueue_script( 'wpguard-admin-tweaks', WPGUARD_URL . 'assets/admin-tweaks.js', array(), WPGUARD_VERSION, true );
@@ -399,6 +411,8 @@ final class WPGUARD_Admin {
 				<div class="wpguard-panel">
 					<h2><?php esc_html_e( 'Data hiding', 'hard-guard-security' ); ?></h2>
 					<?php $this->checkbox( 'hide_generator', __( 'Hide WordPress generator and discovery links', 'hard-guard-security' ), $s ); ?>
+					<?php $this->checkbox( 'disable_feeds', __( 'Disable public RSS and Atom feeds', 'hard-guard-security' ), $s ); ?>
+					<p class="description"><?php esc_html_e( 'Removes feed discovery links and returns a 404 response for public WordPress feeds. Enable only if the site does not use RSS readers, podcast feeds, or integrations that consume feeds.', 'hard-guard-security' ); ?></p>
 					<?php $this->checkbox( 'remove_asset_versions', __( 'Remove version query strings from public CSS and JavaScript URLs', 'hard-guard-security' ), $s ); ?>
 				</div>
 
@@ -1200,6 +1214,7 @@ Plain:    port 25, encryption None (only when your provider requires it)', 'hard
 				<h2><?php esc_html_e( 'Data hiding', 'hard-guard-security' ); ?></h2>
 				<div class="wpguard-help-grid">
 					<div><h3><?php esc_html_e( 'Hide WordPress generator and discovery links', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Removes selected public metadata such as the generator, RSD, and Windows Live Writer discovery links. This reduces information disclosure but does not conceal WordPress completely.', 'hard-guard-security' ); ?></p></div>
+					<div><h3><?php esc_html_e( 'Disable public RSS and Atom feeds', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Removes WordPress feed discovery links from the public page head and returns a 404 response for feed requests, including main, category, tag, author, search, post-comment, and other native feeds. Do not enable this if readers, podcast clients, or external integrations rely on feeds.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'Remove asset version query strings', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Removes the ver query argument from public CSS and JavaScript URLs. This is mainly cosmetic and can make cache invalidation less predictable after updates.', 'hard-guard-security' ); ?></p></div>
 				</div>
 				<p><a href="<?php echo esc_url( $links['wordpress_hardening'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'Official WordPress hardening guide ↗', 'hard-guard-security' ); ?></a></p>
@@ -2153,7 +2168,7 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 	private function sanitize_settings( array $input, array $old, bool $import = false, array &$errors = array() ): array {
 		$out = wp_parse_args( $old, WPGUARD_Settings::defaults() );
 		unset( $out['notification_language'] );
-		$checkboxes = array( 'enabled', 'ip_wide_protection', 'block_login_page_during_lockout', 'custom_login_enabled', 'block_default_login', 'turnstile_enabled', 'hide_generator', 'remove_asset_versions', 'delete_data_on_uninstall', 'notifications_enabled', 'notify_lockout', 'notify_blacklist_block', 'notify_login_failed', 'notify_admin_login', 'notify_twofa_failed', 'notify_twofa_recovery', 'smtp_auth' );
+		$checkboxes = array( 'enabled', 'ip_wide_protection', 'block_login_page_during_lockout', 'custom_login_enabled', 'block_default_login', 'turnstile_enabled', 'hide_generator', 'disable_feeds', 'remove_asset_versions', 'delete_data_on_uninstall', 'notifications_enabled', 'notify_lockout', 'notify_blacklist_block', 'notify_login_failed', 'notify_admin_login', 'notify_twofa_failed', 'notify_twofa_recovery', 'smtp_auth' );
 		foreach ( $checkboxes as $key ) {
 			if ( ! $import || array_key_exists( $key, $input ) ) {
 				$out[ $key ] = WPGUARD_Settings::bool( $input[ $key ] ?? 0 );

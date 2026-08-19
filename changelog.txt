@@ -1,3 +1,9 @@
+= 1.17.0 =
+* Added an optional Data hiding setting to disable public RSS and Atom feeds, remove feed discovery links, and return 404 for feed requests.
+* Added read-only Active Sessions view under Audit Log.
+* Added on-demand Live Traffic that runs only while the monitoring tab is open and keeps no traffic history.
+* Live Traffic shows current visitor page, resolved IP, login identity where available, browser/device, and last activity with sensitive query values redacted.
+
 = 1.16.2 =
 - Reduced malware-scanner false positives in risky .htaccess FilesMatch analysis by evaluating each block independently and ignoring comment-only public grants.
 - Reworked request-controlled include/require detection to use PHP language tokens, preventing identifiers such as require_jetpack_authentication() from being misclassified as PHP require statements.

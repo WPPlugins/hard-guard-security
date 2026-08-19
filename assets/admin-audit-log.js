@@ -51,3 +51,140 @@
 		});
 	});
 }());
+
+(function () {
+	'use strict';
+
+	var root = document.getElementById('wpguard-live-traffic');
+	if (!root || !window.fetch || typeof window.ajaxurl !== 'string') {
+		return;
+	}
+
+	var nonce = root.getAttribute('data-nonce') || '';
+	var messages = (window.wpguardAuditLog && window.wpguardAuditLog.liveTraffic) || {};
+	var rows = root.querySelector('[data-live-rows]');
+	var total = root.querySelector('[data-live-total]');
+	var guests = root.querySelector('[data-live-guests]');
+	var users = root.querySelector('[data-live-users]');
+	var status = root.querySelector('[data-live-status]');
+	var timer = null;
+
+	function textCell(value) {
+		var cell = document.createElement('td');
+		cell.textContent = value || '—';
+		return cell;
+	}
+
+	function visitorCell(visitor) {
+		var cell = document.createElement('td');
+		var strong = document.createElement('strong');
+		if (visitor.user_id) {
+			strong.textContent = visitor.username || visitor.display_name || messages.loggedInUser || 'Logged-in user';
+			cell.appendChild(strong);
+			if (visitor.role) {
+				var small = document.createElement('small');
+				small.textContent = visitor.role.replace(/_/g, ' ');
+				cell.appendChild(small);
+			}
+		} else {
+			strong.textContent = messages.guest || 'Guest';
+			cell.appendChild(strong);
+		}
+		return cell;
+	}
+
+	function pathCell(visitor) {
+		var cell = document.createElement('td');
+		var link = document.createElement('a');
+		link.href = visitor.url || '#';
+		link.target = '_blank';
+		link.rel = 'noopener noreferrer';
+		link.textContent = visitor.url || visitor.path || '/';
+		cell.appendChild(link);
+		return cell;
+	}
+
+	function activityCell(age) {
+		var cell = document.createElement('td');
+		var badge = document.createElement('span');
+		age = Number(age) || 0;
+		badge.className = age <= 15 ? 'wpguard-live-active' : 'wpguard-live-idle';
+		badge.textContent = age <= 2 ? (messages.now || 'Now') : String(messages.secondsAgo || '%d sec ago').replace('%d', String(age));
+		cell.appendChild(badge);
+		return cell;
+	}
+
+	function render(data) {
+		total.textContent = String(data.total || 0);
+		guests.textContent = String(data.guests || 0);
+		users.textContent = String(data.loggedIn || 0);
+		status.textContent = messages.liveRefresh || 'Live · auto refresh';
+		status.classList.add('is-active');
+		rows.textContent = '';
+
+		if (!Array.isArray(data.visitors) || data.visitors.length === 0) {
+			var empty = document.createElement('tr');
+			var cell = document.createElement('td');
+			cell.colSpan = 5;
+			cell.textContent = messages.noVisitors || 'No visitors have loaded or navigated to a monitored page in the last 45 seconds.';
+			empty.appendChild(cell);
+			rows.appendChild(empty);
+			return;
+		}
+
+		data.visitors.forEach(function (visitor) {
+			var row = document.createElement('tr');
+			row.appendChild(visitorCell(visitor));
+			var ip = textCell(visitor.ip || '—');
+			if (visitor.ip) {
+				ip.textContent = '';
+				var code = document.createElement('code');
+				code.textContent = visitor.ip;
+				ip.appendChild(code);
+			}
+			row.appendChild(ip);
+			row.appendChild(pathCell(visitor));
+			row.appendChild(textCell(visitor.device || messages.unknownDevice || 'Unknown device'));
+			row.appendChild(activityCell(visitor.age));
+			rows.appendChild(row);
+		});
+	}
+
+	function poll() {
+		if (document.visibilityState === 'hidden') {
+			return;
+		}
+		var body = new URLSearchParams();
+		body.set('action', 'wpguard_live_traffic_poll');
+		body.set('nonce', nonce);
+		window.fetch(window.ajaxurl, {
+			method: 'POST',
+			credentials: 'same-origin',
+			headers: {'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'},
+			body: body.toString()
+		}).then(function (response) {
+			return response.json();
+		}).then(function (payload) {
+			if (!payload || !payload.success || !payload.data) {
+				throw new Error('poll_failed');
+			}
+			render(payload.data);
+		}).catch(function () {
+			status.textContent = messages.interrupted || 'Connection interrupted';
+			status.classList.remove('is-active');
+		});
+	}
+
+	poll();
+	timer = window.setInterval(poll, 10000);
+	document.addEventListener('visibilitychange', function () {
+		if (document.visibilityState === 'visible') {
+			poll();
+		}
+	});
+	window.addEventListener('pagehide', function () {
+		if (timer) {
+			window.clearInterval(timer);
+		}
+	});
+}());

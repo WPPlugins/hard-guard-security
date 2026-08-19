@@ -75,6 +75,7 @@ final class WPGUARD_Settings {
 			'turnstile_secret_key'      => '',
 			'disable_xmlrpc'            => 0,
 			'hide_generator'            => 1,
+			'disable_feeds'             => 0,
 			'remove_asset_versions'     => 0,
 			'delete_data_on_uninstall'  => 0,
 			'notifications_enabled'      => 0,

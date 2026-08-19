@@ -3,7 +3,7 @@
  * Plugin Name: Hard Guard Security
  * Plugin URI: https://github.com/endriu7777/WP-Hard-Guard
  * Description: Login protection, 2FA, audit logs, local malware scanning, vulnerability monitoring, antispam, SSL diagnostics, and WordPress hardening.
- * Version: 1.16.2
+ * Version: 1.17.0
  * Requires at least: 7.0
  * Requires PHP: 7.4
  * Author: Andrzej Kupis
@@ -97,7 +97,7 @@ if ( defined( 'WPGUARD_VERSION' ) || defined( 'WPGUARD_FILE' ) || class_exists( 
 	return;
 }
 
-define( 'WPGUARD_VERSION', '1.16.2' );
+define( 'WPGUARD_VERSION', '1.17.0' );
 define( 'WPGUARD_FILE', __FILE__ );
 define( 'WPGUARD_DIR', plugin_dir_path( __FILE__ ) );
 define( 'WPGUARD_URL', plugin_dir_url( __FILE__ ) );
@@ -118,6 +118,15 @@ require_once WPGUARD_DIR . 'includes/class-wpguard-ip.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-logger.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-alert-rules.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-audit.php';
+/* Live Traffic is loaded in admin, or temporarily on frontend only while an authorized live-monitor lease exists. */
+$wpguard_live_monitor = get_option( 'wpguard_live_traffic_monitor', '' );
+$wpguard_live_monitor_active = is_array( $wpguard_live_monitor )
+	&& ! empty( $wpguard_live_monitor['expires'] )
+	&& (int) $wpguard_live_monitor['expires'] >= time();
+if ( is_admin() || $wpguard_live_monitor_active ) {
+	require_once WPGUARD_DIR . 'includes/class-wpguard-live-traffic.php';
+}
+unset( $wpguard_live_monitor, $wpguard_live_monitor_active );
 require_once WPGUARD_DIR . 'includes/class-wpguard-rate-limiter.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-turnstile.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-login-url.php';

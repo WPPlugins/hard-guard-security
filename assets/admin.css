@@ -1541,3 +1541,71 @@
 	}
 
 }
+
+/* Audit Log: read-only Active Sessions and on-demand Live Traffic. */
+.wpguard-active-sessions-table td:first-child strong,
+.wpguard-live-traffic-table td:first-child strong {
+	display: block;
+}
+
+.wpguard-active-sessions-table td:first-child small,
+.wpguard-live-traffic-table td:first-child small {
+	display: block;
+	margin-top: 2px;
+	color: #646970;
+	text-transform: capitalize;
+}
+
+.wpguard-live-heading {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 20px;
+}
+
+.wpguard-live-heading h2 {
+	margin-top: 0;
+}
+
+.wpguard-live-status,
+.wpguard-live-active,
+.wpguard-live-idle {
+	display: inline-flex;
+	align-items: center;
+	white-space: nowrap;
+	border-radius: 999px;
+	padding: 4px 9px;
+	font-size: 12px;
+	font-weight: 600;
+	background: #f0f0f1;
+	color: #50575e;
+}
+
+.wpguard-live-status.is-active,
+.wpguard-live-active,
+.wpguard-live-dot {
+	color: #008a20;
+}
+
+.wpguard-live-status.is-active,
+.wpguard-live-active {
+	background: #edfaef;
+}
+
+.wpguard-live-idle {
+	background: #fcf0d9;
+	color: #8a4b08;
+}
+
+.wpguard-live-traffic-table td:nth-child(3) a {
+	display: inline-block;
+	max-width: 540px;
+	overflow-wrap: anywhere;
+}
+
+@media (max-width: 782px) {
+	.wpguard-live-heading {
+		flex-direction: column;
+		gap: 8px;
+	}
+}

@@ -11,6 +11,15 @@ final class WPGUARD_Hardening {
 			remove_action( 'wp_head', 'wlwmanifest_link' );
 			add_filter( 'the_generator', '__return_empty_string' );
 		}
+		if ( WPGUARD_Settings::get( 'disable_feeds' ) ) {
+			remove_action( 'wp_head', 'feed_links', 2 );
+			remove_action( 'wp_head', 'feed_links_extra', 3 );
+			add_filter( 'feed_links_show_posts_feed', '__return_false', PHP_INT_MAX );
+			add_filter( 'feed_links_show_comments_feed', '__return_false', PHP_INT_MAX );
+			add_filter( 'feed_links_extra_show_post_comments_feed', '__return_false', PHP_INT_MAX );
+			add_action( 'template_redirect', array( $this, 'block_public_feed_request' ), 0 );
+		}
+
 		if ( WPGUARD_Settings::get( 'remove_asset_versions' ) ) {
 			add_filter( 'style_loader_src', array( $this, 'remove_version_arg' ), 999 );
 			add_filter( 'script_loader_src', array( $this, 'remove_version_arg' ), 999 );
@@ -38,6 +47,33 @@ final class WPGUARD_Hardening {
 			add_action( 'template_redirect', array( $this, 'block_public_author_archives' ), 0 );
 			add_filter( 'wp_sitemaps_add_provider', array( $this, 'remove_user_sitemap_provider' ), 10, 2 );
 		}
+	}
+
+	/**
+	 * Hide native public WordPress feeds without affecting normal front-end,
+	 * REST API, admin, or authenticated application traffic.
+	 */
+	public function block_public_feed_request(): void {
+		if ( ! function_exists( 'is_feed' ) || ! is_feed() ) {
+			return;
+		}
+
+		global $wp_query;
+		if ( is_object( $wp_query ) && method_exists( $wp_query, 'set_404' ) ) {
+			$wp_query->set_404();
+		}
+
+		status_header( 404 );
+		nocache_headers();
+		if ( ! headers_sent() ) {
+			header( 'X-Robots-Tag: noindex, nofollow', true );
+		}
+
+		wp_die(
+			esc_html__( 'RSS and Atom feeds are disabled on this website.', 'hard-guard-security' ),
+			esc_html__( 'Feed not available', 'hard-guard-security' ),
+			array( 'response' => 404 )
+		);
 	}
 
 	public function remove_version_arg( string $src ): string {

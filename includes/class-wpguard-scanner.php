@@ -472,6 +472,7 @@ final class WPGUARD_Scanner {
 		if ( false === $updated || 0 === $updated ) {
 			return array( 'error' => __( 'Hard Guard Security could not update this finding.', 'hard-guard-security' ) );
 		}
+		self::refresh_open_finding_counts( (int) $finding->scan_id );
 		WPGUARD_Logger::log(
 			'scanner_false_positive',
 			WPGUARD_IP::client_ip(),
@@ -494,6 +495,7 @@ final class WPGUARD_Scanner {
 		if ( ! $finding || '' === (string) $finding->file_hash ) {
 			return array( 'error' => __( 'This finding has no stable file hash to ignore.', 'hard-guard-security' ) );
 		}
+		$affected_scan_ids = (array) $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT scan_id FROM %i WHERE file_hash = %s AND status = 'open'", self::findings_table(), (string) $finding->file_hash ) );
 		$ignored = self::ignored_hashes();
 		$ignored[ (string) $finding->file_hash ] = array(
 			'path'       => (string) $finding->relative_path,
@@ -505,6 +507,9 @@ final class WPGUARD_Scanner {
 		}
 		update_option( self::OPTION_IGNORED_HASHES, $ignored, false );
 		$wpdb->update( self::findings_table(), array( 'status' => 'ignored' ), array( 'file_hash' => (string) $finding->file_hash, 'status' => 'open' ) );
+		foreach ( $affected_scan_ids as $affected_scan_id ) {
+			self::refresh_open_finding_counts( (int) $affected_scan_id );
+		}
 		return array( 'success' => true );
 	}
 
@@ -564,6 +569,7 @@ final class WPGUARD_Scanner {
 			return array( 'error' => __( 'The file was not quarantined because Hard Guard Security could not record the operation in the database.', 'hard-guard-security' ) );
 		}
 		$wpdb->update( self::findings_table(), array( 'status' => 'quarantined' ), array( 'id' => $finding_id ) );
+		self::refresh_open_finding_counts( (int) $finding->scan_id );
 		WPGUARD_Logger::log( 'scanner_file_quarantined', WPGUARD_IP::client_ip(), wp_get_current_user()->user_login, __( 'A suspicious file was moved to quarantine.', 'hard-guard-security' ), array( 'finding_id' => $finding_id, 'path' => (string) $finding->relative_path ), false );
 		return array( 'success' => true, 'quarantine_id' => $quarantine_id );
 	}
@@ -594,6 +600,7 @@ final class WPGUARD_Scanner {
 		}
 		$wpdb->update( self::quarantine_table(), array( 'status' => 'restored', 'restored_by' => $user_id, 'restored_at' => current_time( 'mysql', true ) ), array( 'id' => $quarantine_id ) );
 		$wpdb->update( self::findings_table(), array( 'status' => 'restored' ), array( 'id' => (int) $row->finding_id ) );
+		self::refresh_open_finding_counts( (int) $row->scan_id );
 		WPGUARD_Logger::log( 'scanner_file_restored', WPGUARD_IP::client_ip(), wp_get_current_user()->user_login, __( 'A file was restored from quarantine.', 'hard-guard-security' ), array( 'quarantine_id' => $quarantine_id, 'path' => (string) $row->original_path ), false );
 		return array( 'success' => true );
 	}
@@ -918,12 +925,6 @@ final class WPGUARD_Scanner {
 					'pattern' => '/\b(?:shell_exec|system|passthru|exec|popen|proc_open)\s*\([^;]{0,700}\$_(?:GET|POST|REQUEST|COOKIE|FILES)/is',
 				),
 				array(
-					'code'    => 'request_dynamic_include',
-					'label'   => __( 'Request-controlled data appears in an include or require expression.', 'hard-guard-security' ),
-					'score'   => 100,
-					'pattern' => '/\b(?:include|include_once|require|require_once)\s*\(?[^;]{0,700}\$_(?:GET|POST|REQUEST|COOKIE)/is',
-				),
-				array(
 					'code'    => 'variable_request_function',
 					'label'   => __( 'A function name appears to be taken from request data and then executed.', 'hard-guard-security' ),
 					'score'   => 100,
@@ -953,6 +954,18 @@ final class WPGUARD_Scanner {
 					}
 				}
 			}
+
+			$request_include_offset = self::request_dynamic_include_offset( $content );
+			if ( false !== $request_include_offset ) {
+				$rules[] = array(
+					'code'  => 'request_dynamic_include',
+					'label' => __( 'Request-controlled data appears in an include or require expression.', 'hard-guard-security' ),
+					'score' => 100,
+				);
+				if ( null === $first_offset ) {
+					$first_offset = $request_include_offset;
+				}
+			}
 		}
 
 		/*
@@ -960,7 +973,7 @@ final class WPGUARD_Scanner {
 		 * this to extensions where PHP examples are not normal content.
 		 */
 		if ( ! $is_php_code && self::hidden_php_target( $relative_lower ) && preg_match( '/<\?(?!xml\b)/i', $content, $hidden, PREG_OFFSET_CAPTURE ) ) {
-			$rules[] = array( 'code' => 'php_hidden_in_static_file', 'label' => __( 'PHP code marker found inside a static or media file.', 'hard-guard-security' ), 'score' => 100 );
+			$rules[] = array( 'code' => 'php_hidden_in_static_file', 'label' => __( 'PHP code marker found inside a static or media file.', 'hard-guard-security' ), 'score' => 95 );
 			if ( null === $first_offset ) {
 				$first_offset = (int) $hidden[0][1];
 			}
@@ -970,6 +983,61 @@ final class WPGUARD_Scanner {
 		$line = 1 + substr_count( substr( $content, 0, $first_offset ), "\n" );
 		$excerpt = empty( $rules ) ? '' : self::safe_excerpt( $content, $first_offset, $relative_path );
 		return array( 'rules' => self::deduplicate_rules( $rules ), 'excerpt' => $excerpt, 'line' => $line );
+	}
+
+	/**
+	 * Return the byte offset of a real PHP include/require expression that
+	 * directly contains request-controlled data, or false when none exists.
+	 *
+	 * Using PHP tokens avoids treating identifiers such as
+	 * require_jetpack_authentication() as the language construct `require`.
+	 *
+	 * @return int|false
+	 */
+	private static function request_dynamic_include_offset( string $content ) {
+		if ( ! function_exists( 'token_get_all' ) ) {
+			if ( preg_match( '/\b(?:include|include_once|require|require_once)\b\s*\(?[^;]{0,700}\$_(?:GET|POST|REQUEST|COOKIE)\b/is', $content, $match, PREG_OFFSET_CAPTURE ) ) {
+				return (int) $match[0][1];
+			}
+			return false;
+		}
+
+		try {
+			$tokens = token_get_all( $content );
+		} catch ( Throwable $exception ) {
+			return false;
+		}
+
+		$include_tokens = array( T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE );
+		$request_vars = array( '$_GET', '$_POST', '$_REQUEST', '$_COOKIE' );
+		$offset = 0;
+		$include_offset = null;
+		$expression_bytes = 0;
+
+		foreach ( $tokens as $token ) {
+			$text = is_array( $token ) ? (string) $token[1] : (string) $token;
+			$type = is_array( $token ) ? (int) $token[0] : null;
+
+			if ( null === $include_offset && null !== $type && in_array( $type, $include_tokens, true ) ) {
+				$include_offset = $offset;
+				$expression_bytes = 0;
+			} elseif ( null !== $include_offset ) {
+				$expression_bytes += strlen( $text );
+
+				if ( T_VARIABLE === $type && in_array( $text, $request_vars, true ) ) {
+					return $include_offset;
+				}
+
+				if ( ';' === $text || $expression_bytes > 700 ) {
+					$include_offset = null;
+					$expression_bytes = 0;
+				}
+			}
+
+			$offset += strlen( $text );
+		}
+
+		return false;
 	}
 
 	private static function php_code_view( string $content ): string {
@@ -1000,8 +1068,14 @@ final class WPGUARD_Scanner {
 	/** @param array<int,array<string,mixed>> $rules */
 	private static function aggregate_score( array $rules ): int {
 		$scores = array();
+		$location_only_codes = array( 'unexpected_executable_core_file', 'php_in_uploads', 'double_extension' );
+		$has_non_location_rule = false;
 		foreach ( $rules as $rule ) {
 			$scores[] = max( 0, (int) ( $rule['score'] ?? 0 ) );
+			$code = sanitize_key( (string) ( $rule['code'] ?? '' ) );
+			if ( '' !== $code && ! in_array( $code, $location_only_codes, true ) ) {
+				$has_non_location_rule = true;
+			}
 		}
 		rsort( $scores, SORT_NUMERIC );
 		if ( empty( $scores ) ) {
@@ -1011,6 +1085,18 @@ final class WPGUARD_Scanner {
 		for ( $i = 1, $count = count( $scores ); $i < $count; $i++ ) {
 			$score += (int) ceil( $scores[ $i ] * 0.35 );
 		}
+
+		/*
+		 * Location and filename indicators are intentionally strong (High), but
+		 * must not become Critical merely because several describe the same file.
+		 * Example: uploads/image.jpg.php matches both php_in_uploads and
+		 * double_extension, yet there may be no malicious behaviour in its body.
+		 * A content or server-configuration rule can still elevate it to Critical.
+		 */
+		if ( ! $has_non_location_rule ) {
+			$score = min( 99, $score );
+		}
+
 		return min( 150, $score );
 	}
 
@@ -1195,6 +1281,17 @@ final class WPGUARD_Scanner {
 		if ( ! $wpdb->insert_id ) {
 			return;
 		}
+
+		/*
+		 * Keep a historical total of all findings, including ignored hashes, but
+		 * severity counters represent findings that still require review. This
+		 * prevents an ignored hash from triggering Critical/High notifications.
+		 */
+		if ( 'open' !== $status ) {
+			$wpdb->query( $wpdb->prepare( 'UPDATE %i SET findings_count = findings_count + 1 WHERE id = %d', self::scans_table(), $scan_id ) );
+			return;
+		}
+
 		$column = 'low_count';
 		if ( 'critical' === $severity ) {
 			$column = 'critical_count';
@@ -1204,6 +1301,44 @@ final class WPGUARD_Scanner {
 			$column = 'suspicious_count';
 		}
 		$wpdb->query( $wpdb->prepare( 'UPDATE %i SET findings_count = findings_count + 1, %i = %i + 1 WHERE id = %d', self::scans_table(), $column, $column, $scan_id ) );
+	}
+
+	/**
+	 * Recalculate active severity counters after a finding is resolved, ignored,
+	 * quarantined or otherwise leaves the open state.
+	 */
+	private static function refresh_open_finding_counts( int $scan_id ): void {
+		global $wpdb;
+		if ( $scan_id <= 0 ) {
+			return;
+		}
+
+		$counts = array(
+			'critical'   => 0,
+			'high'       => 0,
+			'suspicious' => 0,
+			'low'        => 0,
+		);
+		$rows = (array) $wpdb->get_results( $wpdb->prepare( "SELECT severity, COUNT(*) AS total FROM %i WHERE scan_id = %d AND status = 'open' GROUP BY severity", self::findings_table(), $scan_id ) );
+		foreach ( $rows as $row ) {
+			$severity = (string) ( $row->severity ?? '' );
+			if ( array_key_exists( $severity, $counts ) ) {
+				$counts[ $severity ] = (int) ( $row->total ?? 0 );
+			}
+		}
+
+		$wpdb->update(
+			self::scans_table(),
+			array(
+				'critical_count'   => $counts['critical'],
+				'high_count'       => $counts['high'],
+				'suspicious_count' => $counts['suspicious'],
+				'low_count'        => $counts['low'],
+			),
+			array( 'id' => $scan_id ),
+			array( '%d', '%d', '%d', '%d' ),
+			array( '%d' )
+		);
 	}
 
 

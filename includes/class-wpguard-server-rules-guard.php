@@ -385,12 +385,6 @@ final class WPGUARD_Server_Rules_Guard {
 				'pattern' => '/^\\s*Options\\s+[^\\r\\n]*\\+ExecCGI\\b/im',
 			);
 
-			$patterns[] = array(
-				'code' => 'htaccess_php_public_grant_risky_dir',
-				'label' => __( '.htaccess explicitly grants public access to PHP-like files inside an uploads, cache, or temporary directory.', 'hard-guard-security' ),
-				'score' => 95,
-				'pattern' => '/<FilesMatch\b[^>]*(?:php|phtml|pht|phps|phar)[^>]*>.{0,1200}(?:Require\s+all\s+granted|Allow\s+from\s+all).{0,1200}<\/FilesMatch>/is',
-			);
 		}
 
 		foreach ( $patterns as $rule ) {
@@ -398,6 +392,20 @@ final class WPGUARD_Server_Rules_Guard {
 				$rules[] = array( 'code' => $rule['code'], 'label' => $rule['label'], 'score' => $rule['score'] );
 				if ( null === $first_offset ) {
 					$first_offset = (int) $match[0][1];
+				}
+			}
+		}
+
+		if ( $risky ) {
+			$public_grant_offset = self::php_public_grant_filesmatch_offset( $content );
+			if ( false !== $public_grant_offset ) {
+				$rules[] = array(
+					'code' => 'htaccess_php_public_grant_risky_dir',
+					'label' => __( '.htaccess explicitly grants public access to PHP-like files inside an uploads, cache, or temporary directory.', 'hard-guard-security' ),
+					'score' => 95,
+				);
+				if ( null === $first_offset ) {
+					$first_offset = $public_grant_offset;
 				}
 			}
 		}
@@ -678,6 +686,52 @@ final class WPGUARD_Server_Rules_Guard {
 		} elseif ( $filesystem->exists( $path ) ) {
 			$filesystem->delete( $path, false, 'f' );
 		}
+	}
+
+	/**
+	 * Return the offset of an active public-access directive that applies to
+	 * PHP-like files in one FilesMatch block, or false when none is present.
+	 *
+	 * Parse each FilesMatch block independently so a grant in a later block
+	 * cannot be combined with a PHP match from an earlier block. Comment-only
+	 * lines are blanked while preserving byte offsets for accurate excerpts.
+	 *
+	 * @return int|false
+	 */
+	private static function php_public_grant_filesmatch_offset( string $content ) {
+		$scan_content = preg_replace_callback(
+			'/^[\t ]*#.*$/m',
+			static function ( array $match ): string {
+				return str_repeat( ' ', strlen( $match[0] ) );
+			},
+			$content
+		);
+		if ( ! is_string( $scan_content ) ) {
+			return false;
+		}
+
+		if ( ! preg_match_all( '/<FilesMatch\b[^>]*>.*?<\/FilesMatch\s*>/is', $scan_content, $blocks, PREG_OFFSET_CAPTURE ) ) {
+			return false;
+		}
+
+		foreach ( $blocks[0] as $block_match ) {
+			$block = (string) $block_match[0];
+			$block_offset = (int) $block_match[1];
+			if ( ! preg_match( '/^<FilesMatch\b[^>]*>/is', $block, $opening_match ) ) {
+				continue;
+			}
+
+			$opening = (string) $opening_match[0];
+			if ( ! preg_match( '/(?<![a-z0-9_])(?:php[0-9]*|phtml|pht|phps|phar)(?![a-z0-9_])/i', $opening ) ) {
+				continue;
+			}
+
+			if ( preg_match( '/^[\t ]*(?:Require\s+all\s+granted|Allow\s+from\s+all)\b/im', $block, $grant_match, PREG_OFFSET_CAPTURE ) ) {
+				return $block_offset + (int) $grant_match[0][1];
+			}
+		}
+
+		return false;
 	}
 
 	private static function risky_htaccess_location( string $relative_path ): bool {

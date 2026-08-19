@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.16.1
+Stable tag: 1.16.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -179,6 +179,13 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+
+= 1.16.2 =
+- Reduced malware-scanner false positives in risky `.htaccess` `FilesMatch` analysis by evaluating each block independently and ignoring comment-only public grants.
+- Reworked request-controlled `include`/`require` detection to use PHP language tokens, preventing identifiers such as `require_jetpack_authentication()` from being misclassified as PHP `require` statements.
+- Refined file-scan scoring so filename/location-only indicators remain High instead of becoming Critical through score aggregation; PHP files and double-extension PHP files in uploads remain strong High findings.
+- Changed hidden PHP markers inside static/media files from automatic Critical to High unless stronger execution behaviour is also detected.
+- Recalculate active severity counters after false-positive, ignore, quarantine, and restore actions so non-open findings no longer inflate Critical/High notification counts.
 
 = 1.16.1 =
 - Reworked filesystem location resolution to use WordPress path APIs and plugin-file-derived paths instead of operational ABSPATH and WordPress filesystem plugin-directory helpers.

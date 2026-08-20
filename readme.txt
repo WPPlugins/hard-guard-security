@@ -1,32 +1,43 @@
-=== Hard Guard Security ===
+=== Hard Guard Security – Malware Scanner, 2FA & Login Protection ===
 Contributors: buzbuz
 Donate link: https://www.paypal.com/donate?hosted_button_id=PWTVTARRF9Q2A
 Tags: security, malware scanner, vulnerability scanner, login security, two-factor authentication
 Requires at least: 7.0
-Tested up to: 7.0
+Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.17.0
+Stable tag: 1.17.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Login protection, 2FA, audit logs, local malware scanning, local vulnerability monitoring, antispam, SSL diagnostics, and WordPress hardening.
+Free WordPress security plugin with malware scanner, vulnerability scanner, 2FA, brute force & login protection, audit log and hardening.
 
 == Description ==
 
-Hard Guard Security is a free, open-source security plugin combining login protection, activity monitoring, local file analysis, antispam, SSL diagnostics, and hardening controls.
+Hard Guard Security is a free WordPress security plugin with malware scanning, vulnerability scanning, two-factor authentication (2FA), brute force login protection, audit logs, file integrity monitoring, security hardening, and database malware scanning.
 
 The plugin does not lock features behind payment, require a license key, or send telemetry, scan results, or website files to its author. A voluntary PayPal donation link appears only on Hard Guard Security screens and in the plugin row.
 
-Main features:
+https://www.youtube.com/watch?v=CKiPjClNP9A
+
+= Login Security & Brute Force Protection =
 
 * Progressive login lockouts by IP address, username, or both.
 * IPv4 and IPv6 whitelist, blacklist, CIDR, and hardened trusted-proxy client-IP resolution with explicit header selection.
 * Optional custom login URL with safety checks, rollback, and emergency recovery.
+
+= Two-Factor Authentication (2FA) =
+
 * Email-code and RFC 6238 TOTP two-factor authentication.
 * Per-user methods, role policies, setup grace periods, recovery codes, and administrator reset.
 * Application Password policies, inventory, revocation, inactivity cleanup, and security alerts.
+
+= Audit Log & Live Traffic =
+
 * Searchable Audit Log with severity, category, action, result, retention, alert rules, CSV/JSON export, redaction, and Multisite aggregation.
 * Read-only Active Sessions view loaded only when opened, plus on-demand Live Traffic that runs only while an administrator is watching the tab and keeps no traffic history.
+
+= Malware Scanner & Vulnerability Scanner =
+
 * Quick and Full malware scans performed locally with scan history, SHA-256 ignore rules, quarantine, and restoration.
 * Optional read-only Database Malware Scanner for manual Quick/Full scans with separate SQL findings and context-aware behavioural heuristics.
 * Full and Automatic scans include a separate Vulnerabilities & updates stage for WordPress Core, plugins, and themes.
@@ -34,8 +45,14 @@ Main features:
 * Outdated components are identified separately from known vulnerabilities using WordPress' existing local update cache, without Hard Guard forcing an additional inventory request.
 * WordPress Core integrity checks using official WordPress.org checksums.
 * File-permission diagnostics and checks for unexpected executable files.
+
+= Antispam & Country Blocking =
+
 * Local antispam for native comments, WooCommerce reviews using the comment system, and native registration.
 * Optional country allow/block rules using country.is, with IP/CIDR recovery exceptions and fail-open handling.
+
+= SSL Security & WordPress Hardening =
+
 * SSL certificate, HTTPS redirect, mixed-content, and live security-header diagnostics.
 * HSTS, upgrade-insecure-requests, MIME-sniffing, Referrer-Policy, frame protection, Permissions-Policy, and X-Powered-By controls.
 * XML-RPC, REST user listing, author enumeration, user sitemap, directory indexing, sensitive-file, uploads PHP, and file-editor hardening.
@@ -182,6 +199,11 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+
+= 1.17.1 =
+* Improved the WordPress.org short description and feature headings to better highlight malware scanning, vulnerability scanning, 2FA, brute-force login protection, audit logging, and hardening.
+* Updated the plugin display name to highlight Malware Scanner, 2FA, and Login Protection.
+* Updated the plugin contact email shown in the administration footer.
 
 = 1.17.0 =
 * Added an optional Data hiding setting to disable public RSS and Atom feeds, remove feed discovery links, and return 404 for feed requests.

@@ -2401,7 +2401,7 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 			esc_html__( 'Hard Guard Security %1$s — Author: %2$s | Email: %3$s | %4$s', 'hard-guard-security' ),
 			esc_html( WPGUARD_VERSION ),
 			esc_html( 'Andrzej Kupis' ),
-			esc_html( 'endriu888@protonmail.com' ),
+			esc_html( 'contact@wp-hard-guard.ma7.eu' ),
 			$website_link
 		);
 	}

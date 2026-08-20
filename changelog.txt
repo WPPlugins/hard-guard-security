@@ -1,3 +1,8 @@
+= 1.17.1 =
+* Improved the WordPress.org short description and feature headings to better highlight malware scanning, vulnerability scanning, 2FA, brute-force login protection, audit logging, and hardening.
+* Updated the plugin display name to highlight Malware Scanner, 2FA, and Login Protection.
+* Updated the plugin contact email shown in the administration footer.
+
 = 1.17.0 =
 * Added an optional Data hiding setting to disable public RSS and Atom feeds, remove feed discovery links, and return 404 for feed requests.
 * Added read-only Active Sessions view under Audit Log.

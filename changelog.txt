@@ -1,3 +1,9 @@
+= 1.17.3 =
+* Added optional Antispam protection for the classic WooCommerce My Account registration form.
+* Added optional Antispam protection and a separate per-IP rate limit for the classic WooCommerce lost-password request form.
+* Extended Math CAPTCHA to protected registration and lost-password forms while leaving WooCommerce checkout and Store API flows untouched.
+* Updated the WordPress.org compatibility declaration to Tested up to WordPress 7.1.
+
 = 1.17.2 =
 * Added an optional Math CAPTCHA for native WordPress comments and WooCommerce reviews with Off, Always, and Only for suspicious visitors modes.
 * Suspicious mode uses recent local spam/reject history for the visitor IP and proximity to the configured comment rate limit without external CAPTCHA services.

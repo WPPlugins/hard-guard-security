@@ -157,7 +157,7 @@ final class WPGUARD_Admin {
 					<li><?php echo WPGUARD_System_Tweaks::runtime_setting_enabled( 'disable_xmlrpc' ) ? '✅' : '—'; ?> <?php esc_html_e( 'XML-RPC disabled', 'hard-guard-security' ); ?></li>
 					<li><?php echo ( ! empty( $settings['tweak_protect_system_files'] ) || ! empty( $settings['tweak_disable_directory_browsing'] ) || ! empty( $settings['tweak_disable_file_editor'] ) || WPGUARD_System_Tweaks::runtime_setting_enabled( 'tweak_disable_rest_users_api' ) || WPGUARD_System_Tweaks::runtime_setting_enabled( 'tweak_disable_user_enumeration' ) || ! empty( $settings['tweak_disable_php_uploads'] ) || ! empty( $settings['tweak_disable_php_plugins'] ) || ! empty( $settings['tweak_disable_php_themes'] ) ) ? '✅' : '—'; ?> <?php esc_html_e( 'Other selected System Tweaks', 'hard-guard-security' ); ?></li>
 					<li><?php echo ( ! empty( $settings['ssl_force_https'] ) || ! empty( $settings['ssl_hsts_enabled'] ) || ! empty( $settings['ssl_fix_mixed_content'] ) || ! empty( $settings['ssl_upgrade_insecure_requests'] ) || ! empty( $settings['ssl_nosniff'] ) ) ? '✅' : '—'; ?> <?php esc_html_e( 'SSL and security-header protection', 'hard-guard-security' ); ?></li>
-					<li><?php echo ! empty( $settings['antispam_enabled'] ) ? '✅' : '—'; ?> <?php esc_html_e( 'Local comment and registration antispam', 'hard-guard-security' ); ?></li>
+					<li><?php echo ! empty( $settings['antispam_enabled'] ) ? '✅' : '—'; ?> <?php esc_html_e( 'Local form antispam', 'hard-guard-security' ); ?></li>
 					<li><?php echo 'off' !== (string) $settings['geoip_mode'] ? '✅' : '—'; ?> <?php esc_html_e( 'GeoIP country access control', 'hard-guard-security' ); ?></li>
 					<?php $scanner_latest = WPGUARD_Scanner::latest_scan(); ?><li><?php echo $scanner_latest && 'completed' === (string) $scanner_latest->status ? '✅' : '—'; ?> <?php esc_html_e( 'File malware scanner', 'hard-guard-security' ); ?></li>
 				</ul>
@@ -275,6 +275,7 @@ final class WPGUARD_Admin {
 				<div class="wpguard-panel">
 					<h2><?php esc_html_e( 'Login protection', 'hard-guard-security' ); ?></h2>
 					<?php $this->checkbox( 'enabled', __( 'Enable login rate limiting', 'hard-guard-security' ), $s ); ?>
+					<p class="description"><?php esc_html_e( 'Login rate limiting also protects standard WooCommerce My Account login forms.', 'hard-guard-security' ); ?></p>
 					<div class="wpguard-grid">
 						<?php $this->number( 'max_attempts', __( 'Attempts before lockout', 'hard-guard-security' ), $s, 1, 100 ); ?>
 						<?php $this->number( 'window_minutes', __( 'Attempt window (minutes)', 'hard-guard-security' ), $s, 1, 1440 ); ?>
@@ -1099,7 +1100,7 @@ final class WPGUARD_Admin {
 			<section id="wpguard-help-login" class="wpguard-panel wpguard-help-section">
 				<h2><?php esc_html_e( 'Login protection', 'hard-guard-security' ); ?></h2>
 				<div class="wpguard-help-grid">
-					<div><h3><?php esc_html_e( 'Enable login rate limiting', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Counts failed password attempts and temporarily blocks further attempts after the configured threshold.', 'hard-guard-security' ); ?></p></div>
+					<div><h3><?php esc_html_e( 'Enable login rate limiting', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Counts failed password attempts and temporarily blocks further attempts after the configured threshold.', 'hard-guard-security' ); ?></p><p><?php esc_html_e( 'Login rate limiting also protects standard WooCommerce My Account login forms.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'Attempts before lockout', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'The number of failures allowed inside the attempt window. A value of 5 is a practical starting point.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'Attempt window', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Failures older than this window are not combined with newer failures for the current threshold.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'Progressive lockouts', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'A comma-separated list of lockout durations in minutes. When the last level is reached, that duration is reused for later lockouts.', 'hard-guard-security' ); ?></p></div>
@@ -1340,15 +1341,18 @@ Integration account: editor or custom least-privilege role', 'hard-guard-securit
 
 			<section id="wpguard-help-antispam" class="wpguard-panel wpguard-help-section">
 				<h2><?php esc_html_e( 'Antispam', 'hard-guard-security' ); ?></h2>
-				<p><?php esc_html_e( 'Hard Guard Security Antispam protects native WordPress comments, WooCommerce reviews that use the comment system, and native user registration. It combines a honeypot, signed timing token, JavaScript confirmation, per-IP rate limits, link and phrase rules, local history, email-domain rules, optional country scoring, and heuristic language detection.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'Hard Guard Security Antispam protects native WordPress comments, WooCommerce reviews that use the comment system, native user registration, and—when enabled—the classic WooCommerce My Account registration and lost-password request forms. It combines a honeypot, signed timing token, JavaScript confirmation, per-IP rate limits, link and phrase rules, local history, email-domain rules, optional country scoring, and heuristic language detection. WooCommerce checkout and Store API account creation are intentionally not intercepted.', 'hard-guard-security' ); ?></p>
 				<h3><?php esc_html_e( 'Disable comments completely', 'hard-guard-security' ); ?></h3>
 				<p><?php esc_html_e( 'Use this independent switch when the site should not use comments at all. Hard Guard Security closes comments and pings, blocks native and REST submissions, hides existing comments and comment feeds on the public site, removes comment controls and comment-management screens from the panel, and disables WooCommerce product reviews. It does not delete any existing comment records; turning the switch off restores them.', 'hard-guard-security' ); ?></p>
 				<div class="wpguard-help-example"><strong><?php esc_html_e( 'Recommended first setup', 'hard-guard-security' ); ?></strong><pre><code><?php echo esc_html( __( 'Enable comments and registration
+Optionally enable WooCommerce My Account registration and lost-password protection
 Honeypot: enabled
 JavaScript token: enabled
+Math CAPTCHA: Only for suspicious visitors
 Minimum time: 3 seconds
 Comment limit: 3 per 10 minutes
 Registration limit: 2 per 60 minutes
+Password reset limit: 5 per 60 minutes
 Thresholds: 30 / 60 / 100
 Country mode: Disabled or risk-score only', 'hard-guard-security' ) ); ?></code></pre></div>
 				<h3><?php esc_html_e( 'Settings', 'hard-guard-security' ); ?></h3>
@@ -1362,12 +1366,12 @@ Country mode: Disabled or risk-score only', 'hard-guard-security' ) ); ?></code>
 				</div>
 				<h3><?php esc_html_e( 'Country filtering', 'hard-guard-security' ); ?></h3>
 				<p><?php esc_html_e( 'The safest mode is to add risk points rather than block a whole country. Country detection uses the country.is API. Unknown countries are not blocked when the API is unavailable.', 'hard-guard-security' ); ?></p>
-				<p><strong><?php esc_html_e( 'Country filtering applies only to protected comments and registration. It does not block visiting or browsing the site.', 'hard-guard-security' ); ?></strong></p>
+				<p><strong><?php esc_html_e( 'Country filtering applies only to protected comments, registrations, and WooCommerce lost-password requests. It does not block visiting, browsing, or checkout.', 'hard-guard-security' ); ?></strong></p>
 				<p><a href="<?php echo esc_url( $links['iso_country_codes'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'ISO 3166-1 alpha-2 country code list ↗', 'hard-guard-security' ); ?></a> <?php esc_html_e( 'Examples: PL = Poland, DE = Germany, US = United States.', 'hard-guard-security' ); ?></p>
 				<h3><?php esc_html_e( 'Quarantine and false positives', 'hard-guard-security' ); ?></h3>
 				<p><?php esc_html_e( 'Every flagged incident records its score and reasons. Marking an item as Not spam removes it from local reputation; when it is a native comment, Hard Guard Security also approves the existing comment. Review the quarantine before making thresholds stricter.', 'hard-guard-security' ); ?></p>
 				<h3><?php esc_html_e( 'Privacy and limitations', 'hard-guard-security' ); ?></h3>
-				<p><?php esc_html_e( 'The module does not send content to an external antispam API. Email addresses are hashed in the Hard Guard Security table, although native WordPress comments retain their normal comment data. Generic third-party form interception is not included because dedicated integrations are safer.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'The module does not send content to an external antispam API. Email addresses are hashed in the Hard Guard Security table, although native WordPress comments retain their normal comment data. WooCommerce support uses dedicated classic My Account hooks; generic third-party form interception, checkout interception, and Store API interception are not included because dedicated integrations are safer.', 'hard-guard-security' ); ?></p>
 			</section>
 
 			<section id="wpguard-help-scanner" class="wpguard-panel wpguard-help-section">

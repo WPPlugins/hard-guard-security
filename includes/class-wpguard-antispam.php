@@ -7,9 +7,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 
 /**
- * Antispam protection for native WordPress comments and registration.
+ * Antispam protection for WordPress comments, registration, and selected WooCommerce My Account forms.
  *
- * Comment and registration content is evaluated locally. When country rules are
+ * Protected submission content is evaluated locally. When country rules are
  * active, only the resolved visitor IP address is sent to the country.is API.
  * Email addresses are hashed before they are written to the Hard Guard Security
  * quarantine table.
@@ -38,6 +38,10 @@ final class WPGUARD_Antispam {
 		add_action( 'comment_post', array( $this, 'finalize_comment' ), 20, 3 );
 		add_action( 'register_form', array( $this, 'registration_fields' ) );
 		add_filter( 'registration_errors', array( $this, 'filter_registration' ), 20, 3 );
+		add_action( 'woocommerce_register_form', array( $this, 'woocommerce_registration_fields' ) );
+		add_filter( 'woocommerce_process_registration_errors', array( $this, 'filter_woocommerce_registration' ), 20, 4 );
+		add_action( 'woocommerce_lostpassword_form', array( $this, 'woocommerce_lost_password_fields' ) );
+		add_action( 'lostpassword_post', array( $this, 'filter_woocommerce_lost_password' ), 20, 2 );
 		add_action( 'wpguard_daily_cleanup', array( __CLASS__, 'daily_maintenance' ) );
 
 		// Complete comment shutdown is independent from the antispam scoring engine.
@@ -219,11 +223,27 @@ final class WPGUARD_Antispam {
 		$this->render_form_fields( 'registration' );
 	}
 
+	public function woocommerce_registration_fields(): void {
+		if ( ! self::enabled_for( 'woocommerce_registration' ) ) {
+			return;
+		}
+		$this->render_form_fields( 'woocommerce_registration' );
+	}
+
+	public function woocommerce_lost_password_fields(): void {
+		if ( ! self::enabled_for( 'woocommerce_lost_password' ) ) {
+			return;
+		}
+		if ( is_user_logged_in() && WPGUARD_Settings::get( 'antispam_trust_logged_in' ) ) {
+			return;
+		}
+		$this->render_form_fields( 'woocommerce_lost_password' );
+	}
+
 	private function render_form_fields( string $source ): void {
-		$math_eligible = 'comment' === $source
-			&& ! current_user_can( 'moderate_comments' )
-			&& ! ( is_user_logged_in() && WPGUARD_Settings::get( 'antispam_trust_logged_in' ) );
-		$math_required = $math_eligible && self::math_captcha_required_for_request();
+		$trusted_logged_in = is_user_logged_in() && WPGUARD_Settings::get( 'antispam_trust_logged_in' );
+		$math_eligible = ! $trusted_logged_in && ( 'comment' !== $source || ! current_user_can( 'moderate_comments' ) );
+		$math_required = $math_eligible && self::math_captcha_required_for_request( $source );
 		$token = self::make_form_token( $source, $math_required );
 		$hp_name = 'wpguard_hp_' . substr( hash_hmac( 'sha256', gmdate( 'Y-m-d' ) . '|' . $source, wp_salt( 'nonce' ) ), 0, 12 );
 		?>
@@ -324,6 +344,11 @@ final class WPGUARD_Antispam {
 		if ( ! self::enabled_for( 'registration' ) || is_user_logged_in() ) {
 			return $errors;
 		}
+		$captcha_error = $this->validate_math_captcha( 'registration' );
+		if ( '' !== $captcha_error ) {
+			$errors->add( 'wpguard_security_challenge', $captcha_error );
+			return $errors;
+		}
 		$evaluation = self::evaluate( 'registration', $sanitized_user_login, sanitize_email( $user_email ), $sanitized_user_login );
 		self::increment_stats( 'registration', (string) $evaluation['decision'], $evaluation );
 		if ( in_array( $evaluation['decision'], array( 'spam', 'reject' ), true ) ) {
@@ -332,6 +357,81 @@ final class WPGUARD_Antispam {
 			WPGUARD_Logger::log( 'antispam_registration_rejected', (string) $evaluation['ip'], $sanitized_user_login, __( 'A user registration was rejected by the antispam module.', 'hard-guard-security' ), array( 'score' => $evaluation['score'], 'reasons' => $evaluation['reason_codes'] ), false );
 		}
 		return $errors;
+	}
+
+
+	/**
+	 * Protect the classic WooCommerce My Account registration form only.
+	 *
+	 * @param WP_Error $errors
+	 * @return WP_Error
+	 */
+	public function filter_woocommerce_registration( $errors, string $username, string $password, string $email ) {
+		if ( ! self::enabled_for( 'woocommerce_registration' ) || is_user_logged_in() ) {
+			return $errors;
+		}
+
+		$captcha_error = $this->validate_math_captcha( 'woocommerce_registration' );
+		if ( '' !== $captcha_error ) {
+			$errors->add( 'wpguard_security_challenge', $captcha_error );
+			return $errors;
+		}
+
+		$identity = sanitize_user( $username );
+		if ( '' === $identity ) {
+			$identity = sanitize_email( $email );
+		}
+		$evaluation = self::evaluate( 'woocommerce_registration', $identity, sanitize_email( $email ), $identity );
+		self::increment_stats( 'woocommerce_registration', (string) $evaluation['decision'], $evaluation );
+		if ( in_array( $evaluation['decision'], array( 'spam', 'reject' ), true ) ) {
+			$errors->add( 'wpguard_antispam', __( 'Registration could not be completed. Please wait a moment and try again.', 'hard-guard-security' ) );
+			self::record_incident( 'woocommerce_registration', 'rejected', $evaluation, $identity, $email, '', 0 );
+			WPGUARD_Logger::log( 'antispam_woocommerce_registration_rejected', (string) $evaluation['ip'], $identity, __( 'A WooCommerce registration was rejected by the antispam module.', 'hard-guard-security' ), array( 'score' => $evaluation['score'], 'reasons' => $evaluation['reason_codes'] ), false );
+		}
+		return $errors;
+	}
+
+	/**
+	 * Protect only WooCommerce's lost-password request form. WooCommerce reuses
+	 * WordPress' lostpassword_post hook, so request markers keep native WordPress
+	 * password reset handling outside this adapter.
+	 *
+	 * @param WP_Error      $errors
+	 * @param WP_User|false $user_data
+	 */
+	public function filter_woocommerce_lost_password( $errors, $user_data = false ): void {
+		if ( ! self::enabled_for( 'woocommerce_lost_password' ) || ! self::is_woocommerce_lost_password_request() ) {
+			return;
+		}
+		if ( is_user_logged_in() && WPGUARD_Settings::get( 'antispam_trust_logged_in' ) ) {
+			return;
+		}
+
+		$captcha_error = $this->validate_math_captcha( 'woocommerce_lost_password' );
+		if ( '' !== $captcha_error ) {
+			$errors->add( 'wpguard_security_challenge', $captcha_error );
+			return;
+		}
+
+		$submitted = isset( $_POST['user_login'] ) ? sanitize_text_field( wp_unslash( $_POST['user_login'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- WooCommerce verifies its lost-password nonce before firing lostpassword_post.
+		$email = is_email( $submitted ) ? sanitize_email( $submitted ) : '';
+		$identity = sanitize_user( $submitted );
+		if ( $user_data instanceof WP_User ) {
+			$email = sanitize_email( $user_data->user_email );
+			$identity = sanitize_user( $user_data->user_login );
+		}
+
+		$evaluation = self::evaluate( 'woocommerce_lost_password', $submitted, $email, $identity );
+		self::increment_stats( 'woocommerce_lost_password', (string) $evaluation['decision'], $evaluation );
+		if ( in_array( $evaluation['decision'], array( 'spam', 'reject' ), true ) ) {
+			$errors->add( 'wpguard_antispam', __( 'Password reset could not be requested. Please wait a moment and try again.', 'hard-guard-security' ) );
+			self::record_incident( 'woocommerce_lost_password', 'rejected', $evaluation, $identity, $email, '', 0 );
+			WPGUARD_Logger::log( 'antispam_woocommerce_password_reset_rejected', (string) $evaluation['ip'], $identity, __( 'A WooCommerce password reset request was rejected by the antispam module.', 'hard-guard-security' ), array( 'score' => $evaluation['score'], 'reasons' => $evaluation['reason_codes'] ), false );
+		}
+	}
+
+	private static function is_woocommerce_lost_password_request(): bool {
+		return isset( $_POST['wc_reset_password'], $_POST['woocommerce-lost-password-nonce'], $_POST['user_login'] ); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Detection only; WooCommerce verifies the nonce before processing.
 	}
 
 	/** @param array<string,mixed> $commentdata */
@@ -362,6 +462,12 @@ final class WPGUARD_Antispam {
 		}
 		if ( 'registration' === $source ) {
 			return (bool) WPGUARD_Settings::get( 'antispam_protect_registration' );
+		}
+		if ( 'woocommerce_registration' === $source ) {
+			return (bool) WPGUARD_Settings::get( 'antispam_protect_woocommerce_registration' );
+		}
+		if ( 'woocommerce_lost_password' === $source ) {
+			return (bool) WPGUARD_Settings::get( 'antispam_protect_woocommerce_lost_password' );
 		}
 		return false;
 	}
@@ -586,7 +692,7 @@ final class WPGUARD_Antispam {
 		return $encoded . '.' . $signature;
 	}
 
-	private static function math_captcha_required_for_request(): bool {
+	private static function math_captcha_required_for_request( string $source ): bool {
 		$mode = (string) WPGUARD_Settings::get( 'antispam_math_captcha_mode' );
 		if ( 'always' === $mode ) {
 			return true;
@@ -603,8 +709,9 @@ final class WPGUARD_Antispam {
 			return true;
 		}
 
-		$rate = self::rate_state( 'comment', $ip, false );
-		$limit = max( 0, min( 1000, (int) WPGUARD_Settings::get( 'antispam_comment_rate_limit' ) ) );
+		$rate = self::rate_state( $source, $ip, false );
+		list( $limit_key ) = self::rate_setting_keys( $source );
+		$limit = max( 0, min( 1000, (int) WPGUARD_Settings::get( $limit_key ) ) );
 		if ( $limit <= 0 ) {
 			return false;
 		}
@@ -651,36 +758,41 @@ final class WPGUARD_Antispam {
 	}
 
 	private function validate_comment_math_captcha(): void {
+		$error = $this->validate_math_captcha( 'comment' );
+		if ( '' === $error ) {
+			return;
+		}
+		wp_die(
+			esc_html( $error ),
+			esc_html__( 'Security check failed', 'hard-guard-security' ),
+			array( 'response' => 403, 'back_link' => true )
+		);
+	}
+
+	private function validate_math_captcha( string $source ): string {
 		$mode = (string) WPGUARD_Settings::get( 'antispam_math_captcha_mode' );
 		if ( ! in_array( $mode, array( 'always', 'suspicious' ), true ) ) {
-			return;
+			return '';
 		}
 
 		$time_token = isset( $_POST['wpguard_as_time'] ) ? sanitize_text_field( wp_unslash( $_POST['wpguard_as_time'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
-		$form_data = self::verify_form_token( $time_token, 'comment' );
+		$form_data = self::verify_form_token( $time_token, $source );
 		$token_required = ! empty( $form_data ) && ! empty( $form_data['math'] );
 		$required = 'always' === $mode || ( 'suspicious' === $mode && $token_required );
 		if ( ! $required ) {
-			return;
+			return '';
 		}
 
 		$challenge_token = isset( $_POST['wpguard_math_challenge'] ) ? sanitize_text_field( wp_unslash( $_POST['wpguard_math_challenge'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$answer = isset( $_POST['wpguard_math_answer'] ) ? trim( sanitize_text_field( wp_unslash( $_POST['wpguard_math_answer'] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
-		$challenge = self::verify_math_challenge( $challenge_token, 'comment' );
+		$challenge = self::verify_math_challenge( $challenge_token, $source );
 		if ( empty( $challenge ) ) {
-			wp_die(
-				esc_html__( 'The security challenge is missing or expired. Please go back and try again.', 'hard-guard-security' ),
-				esc_html__( 'Security check failed', 'hard-guard-security' ),
-				array( 'response' => 403, 'back_link' => true )
-			);
+			return __( 'The security challenge is missing or expired. Please try again.', 'hard-guard-security' );
 		}
 		if ( 1 !== preg_match( '/^\d{1,3}$/', $answer ) || (int) $answer !== self::math_challenge_answer( $challenge ) ) {
-			wp_die(
-				esc_html__( 'Incorrect security answer. Please go back and try again.', 'hard-guard-security' ),
-				esc_html__( 'Security check failed', 'hard-guard-security' ),
-				array( 'response' => 403, 'back_link' => true )
-			);
+			return __( 'Incorrect security answer. Please try again.', 'hard-guard-security' );
 		}
+		return '';
 	}
 
 	/** @return array<string,mixed> */
@@ -771,14 +883,14 @@ final class WPGUARD_Antispam {
 
 	/** @return array{limited:bool,count:int,window:int} */
 	private static function rate_state( string $source, string $ip, bool $increment ): array {
-		$limit_key = 'comment' === $source ? 'antispam_comment_rate_limit' : 'antispam_registration_rate_limit';
-		$window_key = 'comment' === $source ? 'antispam_comment_rate_window' : 'antispam_registration_rate_window';
+		list( $limit_key, $window_key ) = self::rate_setting_keys( $source );
 		$limit = max( 0, min( 1000, (int) WPGUARD_Settings::get( $limit_key ) ) );
 		$window = max( 1, min( 1440, (int) WPGUARD_Settings::get( $window_key ) ) );
 		if ( 0 === $limit || '' === $ip ) {
 			return array( 'limited' => false, 'count' => $increment ? 1 : 0, 'window' => $window );
 		}
-		$key = 'wpguard_as_rate_' . substr( hash( 'sha256', $source . '|' . $ip ), 0, 40 );
+		$rate_bucket = self::rate_bucket( $source );
+		$key = 'wpguard_as_rate_' . substr( hash( 'sha256', $rate_bucket . '|' . $ip ), 0, 40 );
 		$now = time();
 		$items = get_transient( $key );
 		$items = is_array( $items ) ? array_map( 'intval', $items ) : array();
@@ -796,6 +908,28 @@ final class WPGUARD_Antispam {
 			set_transient( $key, $items, $window * MINUTE_IN_SECONDS );
 		}
 		return array( 'limited' => $count > $limit, 'count' => $count, 'window' => $window );
+	}
+
+
+	private static function rate_bucket( string $source ): string {
+		if ( in_array( $source, array( 'registration', 'woocommerce_registration' ), true ) ) {
+			return 'registration';
+		}
+		if ( 'woocommerce_lost_password' === $source ) {
+			return 'password_reset';
+		}
+		return 'comment';
+	}
+
+	/** @return array{0:string,1:string} */
+	private static function rate_setting_keys( string $source ): array {
+		if ( in_array( $source, array( 'registration', 'woocommerce_registration' ), true ) ) {
+			return array( 'antispam_registration_rate_limit', 'antispam_registration_rate_window' );
+		}
+		if ( 'woocommerce_lost_password' === $source ) {
+			return array( 'antispam_password_reset_rate_limit', 'antispam_password_reset_rate_window' );
+		}
+		return array( 'antispam_comment_rate_limit', 'antispam_comment_rate_window' );
 	}
 
 	private static function count_links( string $content ): int {
@@ -1058,11 +1192,12 @@ final class WPGUARD_Antispam {
 		$stats = is_array( $stats ) ? $stats : array();
 		$date = gmdate( 'Y-m-d' );
 		if ( ! isset( $stats[ $date ] ) || ! is_array( $stats[ $date ] ) ) {
-			$stats[ $date ] = array( 'total' => 0, 'allowed' => 0, 'moderate' => 0, 'spam' => 0, 'reject' => 0, 'comment' => 0, 'registration' => 0, 'reasons' => array(), 'countries' => array() );
+			$stats[ $date ] = array( 'total' => 0, 'allowed' => 0, 'moderate' => 0, 'spam' => 0, 'reject' => 0, 'comment' => 0, 'registration' => 0, 'password_reset' => 0, 'reasons' => array(), 'countries' => array() );
 		}
 		$stats[ $date ]['total']++;
 		$stats[ $date ][ isset( $stats[ $date ][ $decision ] ) ? $decision : 'allowed' ]++;
-		$stats[ $date ][ isset( $stats[ $date ][ $source ] ) ? $source : 'comment' ]++;
+		$stats_source = in_array( $source, array( 'registration', 'woocommerce_registration' ), true ) ? 'registration' : ( 'woocommerce_lost_password' === $source ? 'password_reset' : 'comment' );
+		$stats[ $date ][ $stats_source ] = (int) ( $stats[ $date ][ $stats_source ] ?? 0 ) + 1;
 		foreach ( (array) ( $evaluation['reason_codes'] ?? array() ) as $code ) {
 			$code = sanitize_key( (string) $code );
 			$stats[ $date ]['reasons'][ $code ] = (int) ( $stats[ $date ]['reasons'][ $code ] ?? 0 ) + 1;
@@ -1084,13 +1219,13 @@ final class WPGUARD_Antispam {
 	public static function stats_summary( int $days = 7 ): array {
 		$stats = get_option( 'wpguard_antispam_stats', array() );
 		$stats = is_array( $stats ) ? $stats : array();
-		$out = array( 'total' => 0, 'allowed' => 0, 'moderate' => 0, 'spam' => 0, 'reject' => 0, 'comment' => 0, 'registration' => 0, 'reasons' => array(), 'countries' => array() );
+		$out = array( 'total' => 0, 'allowed' => 0, 'moderate' => 0, 'spam' => 0, 'reject' => 0, 'comment' => 0, 'registration' => 0, 'password_reset' => 0, 'reasons' => array(), 'countries' => array() );
 		$cutoff = gmdate( 'Y-m-d', time() - ( max( 1, $days ) - 1 ) * DAY_IN_SECONDS );
 		foreach ( $stats as $date => $day ) {
 			if ( $date < $cutoff || ! is_array( $day ) ) {
 				continue;
 			}
-			foreach ( array( 'total', 'allowed', 'moderate', 'spam', 'reject', 'comment', 'registration' ) as $key ) {
+			foreach ( array( 'total', 'allowed', 'moderate', 'spam', 'reject', 'comment', 'registration', 'password_reset' ) as $key ) {
 				$out[ $key ] += (int) ( $day[ $key ] ?? 0 );
 			}
 			foreach ( (array) ( $day['reasons'] ?? array() ) as $key => $count ) {
@@ -1255,10 +1390,12 @@ final class WPGUARD_Antispam {
 
 	private static function digest_source_label( string $source ): string {
 		$labels = array(
-			'comment'      => __( 'Comment or review', 'hard-guard-security' ),
-			'registration' => __( 'Registration', 'hard-guard-security' ),
-			'pingback'     => __( 'Pingback', 'hard-guard-security' ),
-			'trackback'    => __( 'Trackback', 'hard-guard-security' ),
+			'comment'                       => __( 'Comment or review', 'hard-guard-security' ),
+			'registration'                  => __( 'Registration', 'hard-guard-security' ),
+			'woocommerce_registration'      => __( 'WooCommerce registration', 'hard-guard-security' ),
+			'woocommerce_lost_password'     => __( 'WooCommerce password reset request', 'hard-guard-security' ),
+			'pingback'                      => __( 'Pingback', 'hard-guard-security' ),
+			'trackback'                     => __( 'Trackback', 'hard-guard-security' ),
 		);
 		return $labels[ $source ] ?? $source;
 	}

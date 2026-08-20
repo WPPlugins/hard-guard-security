@@ -3,9 +3,9 @@ Contributors: buzbuz
 Donate link: https://www.paypal.com/donate?hosted_button_id=PWTVTARRF9Q2A
 Tags: security, malware scanner, vulnerability scanner, login security, two-factor authentication
 Requires at least: 7.0
-Tested up to: 7.0
+Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.17.2
+Stable tag: 1.17.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -48,8 +48,9 @@ https://www.youtube.com/watch?v=CKiPjClNP9A
 
 = Antispam & Country Blocking =
 
-* Local antispam for native comments, WooCommerce reviews using the comment system, and native registration.
-* Optional Math CAPTCHA for comment forms with Off, Always, and Only for suspicious visitors modes.
+* Local antispam for native comments, WooCommerce reviews using the comment system, native registration, WooCommerce My Account registration, and WooCommerce lost-password requests.
+* Optional Math CAPTCHA for protected interactive forms with Off, Always, and Only for suspicious visitors modes.
+* Separate per-IP rate limiting for WooCommerce lost-password requests; WooCommerce checkout and Store API registration are not intercepted.
 * Optional country allow/block rules using country.is, with IP/CIDR recovery exceptions and fail-open handling.
 
 = SSL Security & WordPress Hardening =
@@ -200,6 +201,12 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+
+= 1.17.3 =
+* Added optional Antispam protection for the classic WooCommerce My Account registration form.
+* Added optional Antispam protection and a separate per-IP rate limit for the classic WooCommerce lost-password request form.
+* Extended Math CAPTCHA to protected registration and lost-password forms while leaving WooCommerce checkout and Store API flows untouched.
+* Updated the WordPress.org compatibility declaration to Tested up to WordPress 7.1.
 
 = 1.17.2 =
 * Added an optional Math CAPTCHA for native WordPress comments and WooCommerce reviews with Off, Always, and Only for suspicious visitors modes.

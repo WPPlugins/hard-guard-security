@@ -134,6 +134,8 @@ final class WPGUARD_Event_Registry {
 			'ssl_headers_scan'           => self::event( 'scanner', 'info', 'scan', 'success', __( 'Security headers scan completed', 'hard-guard-security' ), 'scan' ),
 			'antispam_comment_rejected'  => self::event( 'antispam', 'medium', 'reject', 'blocked', __( 'Comment rejected by antispam', 'hard-guard-security' ), 'comment' ),
 			'antispam_registration_rejected' => self::event( 'antispam', 'high', 'reject', 'blocked', __( 'Registration rejected by antispam', 'hard-guard-security' ), 'user' ),
+			'antispam_woocommerce_registration_rejected' => self::event( 'antispam', 'high', 'reject', 'blocked', __( 'WooCommerce registration rejected by antispam', 'hard-guard-security' ), 'user' ),
+			'antispam_woocommerce_password_reset_rejected' => self::event( 'antispam', 'high', 'reject', 'blocked', __( 'WooCommerce password reset request rejected by antispam', 'hard-guard-security' ), 'user' ),
 			'antispam_false_positive'    => self::event( 'antispam', 'low', 'mark_false_positive', 'success', __( 'Antispam incident marked as false positive', 'hard-guard-security' ), 'antispam_record' ),
 			'antispam_digest_sent'       => self::event( 'antispam', 'info', 'send_digest', 'success', __( 'Antispam digest sent', 'hard-guard-security' ), 'email' ),
 			'antispam_digest_failed'     => self::event( 'antispam', 'medium', 'send_digest', 'failed', __( 'Antispam digest failed', 'hard-guard-security' ), 'email' ),

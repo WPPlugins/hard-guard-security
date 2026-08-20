@@ -75,7 +75,7 @@ final class WPGUARD_Antispam_Admin {
 				<section id="wpguard-antispam-overview" class="wpguard-panel wpguard-help-section">
 					<h2><?php esc_html_e( 'Overview', 'hard-guard-security' ); ?></h2>
 					<?php $this->checkbox( 'antispam_enabled', __( 'Enable Hard Guard Security Antispam', 'hard-guard-security' ), $s ); ?>
-					<p><?php esc_html_e( 'The module protects native WordPress comments and user registration. Submission content is evaluated locally. When country rules are active, only the resolved visitor IP address is sent to country.is. Other signals are combined into a risk score.', 'hard-guard-security' ); ?></p>
+					<p><?php esc_html_e( 'The module protects native WordPress comments and registration, WooCommerce reviews, and optional classic WooCommerce My Account registration and lost-password request forms. Submission content is evaluated locally. When country rules are active, only the resolved visitor IP address is sent to country.is. Other signals are combined into a risk score.', 'hard-guard-security' ); ?></p>
 					<div class="notice notice-info inline"><p><?php esc_html_e( 'Start with the recommended defaults. Review the quarantine before lowering score thresholds or using strict country allowlists.', 'hard-guard-security' ); ?></p></div>
 				</section>
 
@@ -86,6 +86,9 @@ final class WPGUARD_Antispam_Admin {
 					<div class="notice notice-warning inline"><p><?php esc_html_e( 'This switch works independently from Enable Hard Guard Security Antispam. Use it when the website should not accept or display comments at all.', 'hard-guard-security' ); ?></p></div>
 					<?php $this->checkbox( 'antispam_protect_comments', __( 'Protect native WordPress comments and WooCommerce reviews', 'hard-guard-security' ), $s ); ?>
 					<?php $this->checkbox( 'antispam_protect_registration', __( 'Protect native WordPress user registration', 'hard-guard-security' ), $s ); ?>
+					<?php $this->checkbox( 'antispam_protect_woocommerce_registration', __( 'Protect WooCommerce My Account registration', 'hard-guard-security' ), $s ); ?>
+					<?php $this->checkbox( 'antispam_protect_woocommerce_lost_password', __( 'Protect WooCommerce lost-password requests', 'hard-guard-security' ), $s ); ?>
+					<p class="description"><?php esc_html_e( 'WooCommerce protection targets the classic My Account forms only. Checkout, checkout account creation, and Store API registration are not intercepted.', 'hard-guard-security' ); ?></p>
 					<?php $this->checkbox( 'antispam_protect_pingbacks', __( 'Also inspect pingbacks and trackbacks', 'hard-guard-security' ), $s ); ?>
 					<?php $this->checkbox( 'antispam_trust_logged_in', __( 'Trust logged-in users', 'hard-guard-security' ), $s ); ?>
 					<?php $this->checkbox( 'antispam_trust_approved_commenters', __( 'Reduce the risk score for previously approved commenters', 'hard-guard-security' ), $s ); ?>
@@ -103,7 +106,7 @@ final class WPGUARD_Antispam_Admin {
 								'always'     => __( 'Always', 'hard-guard-security' ),
 								'suspicious' => __( 'Only for suspicious visitors', 'hard-guard-security' ),
 							) ); ?>
-							<p class="description"><?php esc_html_e( 'Adds a small arithmetic challenge to comment forms. Suspicious mode shows it when the visitor IP has recent local spam/reject history or is close to the configured comment rate limit.', 'hard-guard-security' ); ?></p>
+							<p class="description"><?php esc_html_e( 'Adds a small arithmetic challenge to protected comments, registration forms, and WooCommerce lost-password requests. Suspicious mode shows it when the visitor IP has recent local spam/reject history or is close to the rate limit for that form type.', 'hard-guard-security' ); ?></p>
 							<?php $this->number( 'antispam_min_submission_seconds', __( 'Minimum form completion time (seconds)', 'hard-guard-security' ), $s, 0, 30 ); ?>
 							<?php $this->number( 'antispam_max_links', __( 'Maximum links in a comment', 'hard-guard-security' ), $s, 0, 50 ); ?>
 						</div>
@@ -112,6 +115,8 @@ final class WPGUARD_Antispam_Admin {
 							<?php $this->number( 'antispam_comment_rate_window', __( 'Comment rate window (minutes)', 'hard-guard-security' ), $s, 1, 1440 ); ?>
 							<?php $this->number( 'antispam_registration_rate_limit', __( 'Registrations allowed per IP/window', 'hard-guard-security' ), $s, 0, 1000 ); ?>
 							<?php $this->number( 'antispam_registration_rate_window', __( 'Registration rate window (minutes)', 'hard-guard-security' ), $s, 1, 1440 ); ?>
+							<?php $this->number( 'antispam_password_reset_rate_limit', __( 'Password reset requests allowed per IP/window', 'hard-guard-security' ), $s, 0, 1000 ); ?>
+							<?php $this->number( 'antispam_password_reset_rate_window', __( 'Password reset rate window (minutes)', 'hard-guard-security' ), $s, 1, 1440 ); ?>
 						</div>
 					</div>
 					<?php $this->textarea( 'antispam_blocked_patterns', __( 'Blocked phrases and wildcard patterns — one per line', 'hard-guard-security' ), $s, 7 ); ?>
@@ -119,7 +124,7 @@ final class WPGUARD_Antispam_Admin {
 					<h3><?php esc_html_e( 'Risk score thresholds', 'hard-guard-security' ); ?></h3>
 					<div class="wpguard-grid">
 						<?php $this->number( 'antispam_moderate_threshold', __( 'Send comments to moderation at', 'hard-guard-security' ), $s, 1, 99 ); ?>
-						<?php $this->number( 'antispam_spam_threshold', __( 'Mark as spam / block registration at', 'hard-guard-security' ), $s, 2, 199 ); ?>
+						<?php $this->number( 'antispam_spam_threshold', __( 'Mark as spam / block registration or password reset at', 'hard-guard-security' ), $s, 2, 199 ); ?>
 						<?php $this->number( 'antispam_reject_threshold', __( 'Reject comments immediately at', 'hard-guard-security' ), $s, 3, 300 ); ?>
 					</div>
 					<div class="wpguard-help-example"><strong><?php esc_html_e( 'Default scoring example', 'hard-guard-security' ); ?></strong><pre><code>Honeypot filled: +100
@@ -134,9 +139,9 @@ Previous local spam: up to +40</code></pre></div>
 				<section id="wpguard-antispam-country" class="wpguard-panel wpguard-help-section">
 					<h2><?php esc_html_e( 'Country & Language', 'hard-guard-security' ); ?></h2>
 					<p><strong><?php esc_html_e( 'Country lookup status:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( $country_info['source'] ); ?><?php if ( '' !== $country_info['code'] ) : ?> — <code><?php echo esc_html( $country_info['code'] ); ?></code><?php elseif ( ! $country_lookup_enabled ) : ?> — <?php esc_html_e( 'not tested because country filtering is disabled or has no countries', 'hard-guard-security' ); ?><?php endif; ?></p>
-					<p class="description"><?php esc_html_e( 'Country detection uses only the country.is API. When country rules are active, opening this Antispam page checks the current administrator IP and displays the real API result. Comment and registration content is not sent to country.is.', 'hard-guard-security' ); ?></p>
+					<p class="description"><?php esc_html_e( 'Country detection uses only the country.is API. When country rules are active, opening this Antispam page checks the current administrator IP and displays the real API result. Comment, registration, and password-reset form content is not sent to country.is.', 'hard-guard-security' ); ?></p>
 					<?php if ( $country_lookup_enabled && '' === $country_info['code'] ) : ?><div class="notice notice-error inline"><p><?php esc_html_e( 'Country filtering is active, but country.is did not return a valid country for the current request. Review the failure action below because it now controls whether submissions are allowed, moderated, or blocked.', 'hard-guard-security' ); ?></p></div><?php endif; ?>
-					<div class="notice notice-info inline"><p><?php esc_html_e( 'Country filtering applies only to protected comments and registration. It does not block visiting or browsing the site.', 'hard-guard-security' ); ?></p></div>
+					<div class="notice notice-info inline"><p><?php esc_html_e( 'Country filtering applies only to protected comments, registrations, and WooCommerce lost-password requests. It does not block visiting or browsing the site.', 'hard-guard-security' ); ?></p></div>
 					<label><?php esc_html_e( 'Country filtering mode', 'hard-guard-security' ); ?><select name="antispam_country_mode">
 						<option value="off" <?php selected( $s['antispam_country_mode'], 'off' ); ?>><?php esc_html_e( 'Disabled', 'hard-guard-security' ); ?></option>
 						<option value="score" <?php selected( $s['antispam_country_mode'], 'score' ); ?>><?php esc_html_e( 'Add risk score for selected countries', 'hard-guard-security' ); ?></option>
@@ -203,7 +208,7 @@ Previous local spam: up to +40</code></pre></div>
 
 			<section id="wpguard-antispam-statistics" class="wpguard-panel wpguard-help-section">
 				<h2><?php esc_html_e( 'Statistics — last 7 days', 'hard-guard-security' ); ?></h2>
-				<p class="description"><?php esc_html_e( 'Statistics are created only when Antispam checks a real comment, review, pingback, trackback, or registration. Sending a digest does not create sample data. Submissions bypassed for administrators or trusted logged-in users are not counted. Clean submissions may have no recorded reason, and countries appear only when country.is returns a valid country code.', 'hard-guard-security' ); ?></p>
+				<p class="description"><?php esc_html_e( 'Statistics are created only when Antispam checks a real comment, review, pingback, trackback, registration, or protected WooCommerce lost-password request. Sending a digest does not create sample data. Submissions bypassed for administrators or trusted logged-in users are not counted. Clean submissions may have no recorded reason, and countries appear only when country.is returns a valid country code.', 'hard-guard-security' ); ?></p>
 				<div class="wpguard-grid">
 					<div><h3><?php esc_html_e( 'Top reasons', 'hard-guard-security' ); ?></h3><?php $this->simple_count_list( (array) $summary['reasons'], __( 'No reasons recorded yet.', 'hard-guard-security' ) ); ?></div>
 					<div><h3><?php esc_html_e( 'Detected countries', 'hard-guard-security' ); ?></h3><?php $this->simple_count_list( (array) $summary['countries'], __( 'No country data is available yet.', 'hard-guard-security' ) ); ?></div>
@@ -225,7 +230,7 @@ Previous local spam: up to +40</code></pre></div>
 		$this->guard_post( 'wpguard_save_antispam' );
 		$settings = WPGUARD_Settings::get_all();
 		$checkboxes = array(
-			'antispam_enabled', 'antispam_disable_comments', 'antispam_protect_comments', 'antispam_protect_registration', 'antispam_protect_pingbacks',
+			'antispam_enabled', 'antispam_disable_comments', 'antispam_protect_comments', 'antispam_protect_registration', 'antispam_protect_woocommerce_registration', 'antispam_protect_woocommerce_lost_password', 'antispam_protect_pingbacks',
 			'antispam_trust_logged_in', 'antispam_trust_approved_commenters', 'antispam_honeypot', 'antispam_js_token',
 			'antispam_language_enabled', 'antispam_store_excerpt', 'antispam_auto_delete', 'antispam_digest_enabled',
 			'antispam_outbreak_alert_enabled',
@@ -240,6 +245,8 @@ Previous local spam: up to +40</code></pre></div>
 			'antispam_comment_rate_window' => array( 1, 1440 ),
 			'antispam_registration_rate_limit' => array( 0, 1000 ),
 			'antispam_registration_rate_window' => array( 1, 1440 ),
+			'antispam_password_reset_rate_limit' => array( 0, 1000 ),
+			'antispam_password_reset_rate_window' => array( 1, 1440 ),
 			'antispam_moderate_threshold' => array( 1, 99 ),
 			'antispam_spam_threshold' => array( 2, 199 ),
 			'antispam_reject_threshold' => array( 3, 300 ),

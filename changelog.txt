@@ -1,3 +1,8 @@
+= 1.17.2 =
+* Added an optional Math CAPTCHA for native WordPress comments and WooCommerce reviews with Off, Always, and Only for suspicious visitors modes.
+* Suspicious mode uses recent local spam/reject history for the visitor IP and proximity to the configured comment rate limit without external CAPTCHA services.
+* Math challenges are signed, time-limited, and validated server-side without exposing the expected answer in HTML or JavaScript.
+
 = 1.17.1 =
 * Improved the WordPress.org short description and feature headings to better highlight malware scanning, vulnerability scanning, 2FA, brute-force login protection, audit logging, and hardening.
 * Updated the plugin display name to highlight Malware Scanner, 2FA, and Login Protection.

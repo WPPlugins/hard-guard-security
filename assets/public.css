@@ -22,3 +22,17 @@
 	height: 1px;
 	overflow: hidden;
 }
+
+.wpguard-antispam-math {
+	margin: 12px 0;
+}
+
+.wpguard-antispam-math label {
+	display: block;
+	margin-bottom: 6px;
+}
+
+.wpguard-antispam-math input[type="text"] {
+	width: 7em;
+	max-width: 100%;
+}

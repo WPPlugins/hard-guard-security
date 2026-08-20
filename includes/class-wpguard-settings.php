@@ -151,6 +151,7 @@ final class WPGUARD_Settings {
 			'antispam_trust_approved_commenters'  => 1,
 			'antispam_honeypot'                   => 1,
 			'antispam_js_token'                   => 1,
+			'antispam_math_captcha_mode'          => 'off',
 			'antispam_min_submission_seconds'     => 3,
 			'antispam_comment_rate_limit'         => 3,
 			'antispam_comment_rate_window'        => 10,

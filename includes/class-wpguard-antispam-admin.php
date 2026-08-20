@@ -98,6 +98,12 @@ final class WPGUARD_Antispam_Admin {
 						<div>
 							<?php $this->checkbox( 'antispam_honeypot', __( 'Enable hidden honeypot field', 'hard-guard-security' ), $s ); ?>
 							<?php $this->checkbox( 'antispam_js_token', __( 'Require a JavaScript-confirmed form token', 'hard-guard-security' ), $s ); ?>
+							<?php $this->select( 'antispam_math_captcha_mode', __( 'Math CAPTCHA', 'hard-guard-security' ), $s, array(
+								'off'        => __( 'Off', 'hard-guard-security' ),
+								'always'     => __( 'Always', 'hard-guard-security' ),
+								'suspicious' => __( 'Only for suspicious visitors', 'hard-guard-security' ),
+							) ); ?>
+							<p class="description"><?php esc_html_e( 'Adds a small arithmetic challenge to comment forms. Suspicious mode shows it when the visitor IP has recent local spam/reject history or is close to the configured comment rate limit.', 'hard-guard-security' ); ?></p>
 							<?php $this->number( 'antispam_min_submission_seconds', __( 'Minimum form completion time (seconds)', 'hard-guard-security' ), $s, 0, 30 ); ?>
 							<?php $this->number( 'antispam_max_links', __( 'Maximum links in a comment', 'hard-guard-security' ), $s, 0, 50 ); ?>
 						</div>
@@ -272,6 +278,8 @@ Previous local spam: up to +40</code></pre></div>
 				$settings[ $key ] = $validated['value'];
 			}
 		}
+		$math_captcha_mode = isset( $_POST['antispam_math_captcha_mode'] ) ? sanitize_key( wp_unslash( $_POST['antispam_math_captcha_mode'] ) ) : 'off'; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$settings['antispam_math_captcha_mode'] = in_array( $math_captcha_mode, array( 'off', 'always', 'suspicious' ), true ) ? $math_captcha_mode : 'off';
 		$country_mode = isset( $_POST['antispam_country_mode'] ) ? sanitize_key( wp_unslash( $_POST['antispam_country_mode'] ) ) : 'off'; // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		$settings['antispam_country_mode'] = in_array( $country_mode, array( 'off', 'score', 'allow', 'block' ), true ) ? $country_mode : 'off';
 		$country_unknown_action = isset( $_POST['antispam_country_unknown_action'] ) ? sanitize_key( wp_unslash( $_POST['antispam_country_unknown_action'] ) ) : 'allow'; // phpcs:ignore WordPress.Security.NonceVerification.Missing
@@ -422,6 +430,16 @@ Previous local spam: up to +40</code></pre></div>
 
 	private function number( string $name, string $label, array $settings, int $min, int $max ): void {
 		echo '<label>' . esc_html( $label ) . '<input type="number" name="' . esc_attr( $name ) . '" min="' . esc_attr( (string) $min ) . '" max="' . esc_attr( (string) $max ) . '" value="' . esc_attr( (string) $settings[ $name ] ) . '"></label>';
+	}
+
+	/** @param array<string,string> $options */
+	private function select( string $name, string $label, array $settings, array $options ): void {
+		$current = isset( $settings[ $name ] ) ? (string) $settings[ $name ] : '';
+		echo '<label>' . esc_html( $label ) . '<select name="' . esc_attr( $name ) . '">';
+		foreach ( $options as $value => $option_label ) {
+			echo '<option value="' . esc_attr( (string) $value ) . '" ' . selected( $current, (string) $value, false ) . '>' . esc_html( (string) $option_label ) . '</option>';
+		}
+		echo '</select></label>';
 	}
 
 	private function textarea( string $name, string $label, array $settings, int $rows ): void {

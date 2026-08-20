@@ -3,9 +3,9 @@ Contributors: buzbuz
 Donate link: https://www.paypal.com/donate?hosted_button_id=PWTVTARRF9Q2A
 Tags: security, malware scanner, vulnerability scanner, login security, two-factor authentication
 Requires at least: 7.0
-Tested up to: 7.1
+Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.17.1
+Stable tag: 1.17.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -49,6 +49,7 @@ https://www.youtube.com/watch?v=CKiPjClNP9A
 = Antispam & Country Blocking =
 
 * Local antispam for native comments, WooCommerce reviews using the comment system, and native registration.
+* Optional Math CAPTCHA for comment forms with Off, Always, and Only for suspicious visitors modes.
 * Optional country allow/block rules using country.is, with IP/CIDR recovery exceptions and fail-open handling.
 
 = SSL Security & WordPress Hardening =
@@ -199,6 +200,11 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+
+= 1.17.2 =
+* Added an optional Math CAPTCHA for native WordPress comments and WooCommerce reviews with Off, Always, and Only for suspicious visitors modes.
+* Suspicious mode uses recent local spam/reject history for the visitor IP and proximity to the configured comment rate limit without external CAPTCHA services.
+* Math challenges are signed, time-limited, and validated server-side without exposing the expected answer in HTML or JavaScript.
 
 = 1.17.1 =
 * Improved the WordPress.org short description and feature headings to better highlight malware scanning, vulnerability scanning, 2FA, brute-force login protection, audit logging, and hardening.

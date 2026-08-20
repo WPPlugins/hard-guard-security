@@ -220,7 +220,11 @@ final class WPGUARD_Antispam {
 	}
 
 	private function render_form_fields( string $source ): void {
-		$token = self::make_form_token( $source );
+		$math_eligible = 'comment' === $source
+			&& ! current_user_can( 'moderate_comments' )
+			&& ! ( is_user_logged_in() && WPGUARD_Settings::get( 'antispam_trust_logged_in' ) );
+		$math_required = $math_eligible && self::math_captcha_required_for_request();
+		$token = self::make_form_token( $source, $math_required );
 		$hp_name = 'wpguard_hp_' . substr( hash_hmac( 'sha256', gmdate( 'Y-m-d' ) . '|' . $source, wp_salt( 'nonce' ) ), 0, 12 );
 		?>
 		<div class="wpguard-antispam-fields" data-wpguard-antispam-token="<?php echo esc_attr( $token ); ?>" aria-hidden="true">
@@ -228,6 +232,15 @@ final class WPGUARD_Antispam {
 			<input type="hidden" name="wpguard_as_time" value="<?php echo esc_attr( $token ); ?>">
 			<input type="hidden" class="wpguard-antispam-js" name="wpguard_as_js" value="">
 		</div>
+		<?php if ( $math_required ) : ?>
+			<?php $challenge = self::make_math_challenge( $source ); ?>
+			<p class="comment-form-wpguard-math wpguard-antispam-math">
+				<label><?php esc_html_e( 'Security check', 'hard-guard-security' ); ?>: <strong><?php echo esc_html( (string) $challenge['question'] ); ?></strong>
+					<input type="text" name="wpguard_math_answer" value="" inputmode="numeric" pattern="[0-9]*" maxlength="3" autocomplete="off" required aria-required="true">
+				</label>
+				<input type="hidden" name="wpguard_math_challenge" value="<?php echo esc_attr( (string) $challenge['token'] ); ?>">
+			</p>
+		<?php endif; ?>
 		<?php
 	}
 
@@ -239,6 +252,11 @@ final class WPGUARD_Antispam {
 	public function filter_comment( $approved, array $commentdata ) {
 		if ( ! self::enabled_for( 'comment' ) || $this->should_bypass_comment( $commentdata ) ) {
 			return $approved;
+		}
+
+		$type = isset( $commentdata['comment_type'] ) ? (string) $commentdata['comment_type'] : '';
+		if ( ! in_array( $type, array( 'pingback', 'trackback' ), true ) ) {
+			$this->validate_comment_math_captcha();
 		}
 
 		$content = isset( $commentdata['comment_content'] ) ? (string) $commentdata['comment_content'] : '';
@@ -554,17 +572,161 @@ final class WPGUARD_Antispam {
 		);
 	}
 
-	private static function make_form_token( string $source ): string {
+	private static function make_form_token( string $source, bool $math_required = false ): string {
 		$payload = wp_json_encode(
 			array(
 				'source' => $source,
 				'time'   => time(),
 				'random' => wp_generate_password( 12, false, false ),
+				'math'   => $math_required ? 1 : 0,
 			)
 		);
 		$encoded = self::base64url_encode( (string) $payload );
 		$signature = hash_hmac( 'sha256', $encoded, wp_salt( 'nonce' ) );
 		return $encoded . '.' . $signature;
+	}
+
+	private static function math_captcha_required_for_request(): bool {
+		$mode = (string) WPGUARD_Settings::get( 'antispam_math_captcha_mode' );
+		if ( 'always' === $mode ) {
+			return true;
+		}
+		if ( 'suspicious' !== $mode ) {
+			return false;
+		}
+
+		$ip = WPGUARD_IP::client_ip();
+		if ( '' === $ip || WPGUARD_IP::is_whitelisted( $ip ) ) {
+			return false;
+		}
+		if ( self::reputation_count( $ip, '', '' ) > 0 ) {
+			return true;
+		}
+
+		$rate = self::rate_state( 'comment', $ip, false );
+		$limit = max( 0, min( 1000, (int) WPGUARD_Settings::get( 'antispam_comment_rate_limit' ) ) );
+		if ( $limit <= 0 ) {
+			return false;
+		}
+		$trigger = max( 1, $limit - 1 );
+		return $rate['count'] >= $trigger;
+	}
+
+	/** @return array{question:string,token:string} */
+	private static function make_math_challenge( string $source ): array {
+		$operation = (int) wp_rand( 0, 2 );
+		if ( 0 === $operation ) {
+			$a = (int) wp_rand( 2, 20 );
+			$b = (int) wp_rand( 2, 20 );
+			$op = 'add';
+			$symbol = '+';
+		} elseif ( 1 === $operation ) {
+			$a = (int) wp_rand( 3, 20 );
+			$b = (int) wp_rand( 2, $a );
+			$op = 'sub';
+			$symbol = '−';
+		} else {
+			$a = (int) wp_rand( 2, 10 );
+			$b = (int) wp_rand( 2, 10 );
+			$op = 'mul';
+			$symbol = '×';
+		}
+
+		$payload = wp_json_encode(
+			array(
+				'source' => $source,
+				'time'   => time(),
+				'a'      => $a,
+				'b'      => $b,
+				'op'     => $op,
+				'random' => wp_generate_password( 12, false, false ),
+			)
+		);
+		$encoded = self::base64url_encode( (string) $payload );
+		$signature = hash_hmac( 'sha256', $encoded, wp_salt( 'nonce' ) );
+		return array(
+			'question' => $a . ' ' . $symbol . ' ' . $b . ' =',
+			'token'    => $encoded . '.' . $signature,
+		);
+	}
+
+	private function validate_comment_math_captcha(): void {
+		$mode = (string) WPGUARD_Settings::get( 'antispam_math_captcha_mode' );
+		if ( ! in_array( $mode, array( 'always', 'suspicious' ), true ) ) {
+			return;
+		}
+
+		$time_token = isset( $_POST['wpguard_as_time'] ) ? sanitize_text_field( wp_unslash( $_POST['wpguard_as_time'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$form_data = self::verify_form_token( $time_token, 'comment' );
+		$token_required = ! empty( $form_data ) && ! empty( $form_data['math'] );
+		$required = 'always' === $mode || ( 'suspicious' === $mode && $token_required );
+		if ( ! $required ) {
+			return;
+		}
+
+		$challenge_token = isset( $_POST['wpguard_math_challenge'] ) ? sanitize_text_field( wp_unslash( $_POST['wpguard_math_challenge'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$answer = isset( $_POST['wpguard_math_answer'] ) ? trim( sanitize_text_field( wp_unslash( $_POST['wpguard_math_answer'] ) ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+		$challenge = self::verify_math_challenge( $challenge_token, 'comment' );
+		if ( empty( $challenge ) ) {
+			wp_die(
+				esc_html__( 'The security challenge is missing or expired. Please go back and try again.', 'hard-guard-security' ),
+				esc_html__( 'Security check failed', 'hard-guard-security' ),
+				array( 'response' => 403, 'back_link' => true )
+			);
+		}
+		if ( 1 !== preg_match( '/^\d{1,3}$/', $answer ) || (int) $answer !== self::math_challenge_answer( $challenge ) ) {
+			wp_die(
+				esc_html__( 'Incorrect security answer. Please go back and try again.', 'hard-guard-security' ),
+				esc_html__( 'Security check failed', 'hard-guard-security' ),
+				array( 'response' => 403, 'back_link' => true )
+			);
+		}
+	}
+
+	/** @return array<string,mixed> */
+	private static function verify_math_challenge( string $token, string $source ): array {
+		if ( '' === $token || false === strpos( $token, '.' ) ) {
+			return array();
+		}
+		list( $encoded, $signature ) = array_pad( explode( '.', $token, 2 ), 2, '' );
+		$expected = hash_hmac( 'sha256', $encoded, wp_salt( 'nonce' ) );
+		if ( ! hash_equals( $expected, $signature ) ) {
+			return array();
+		}
+		$data = json_decode( self::base64url_decode( $encoded ), true );
+		if (
+			! is_array( $data )
+			|| (string) ( $data['source'] ?? '' ) !== $source
+			|| ! isset( $data['a'], $data['b'], $data['op'], $data['time'] )
+			|| ! in_array( (string) $data['op'], array( 'add', 'sub', 'mul' ), true )
+		) {
+			return array();
+		}
+		$age = time() - (int) $data['time'];
+		if ( $age < -300 || $age > 6 * HOUR_IN_SECONDS ) {
+			return array();
+		}
+		$a = (int) $data['a'];
+		$b = (int) $data['b'];
+		if ( $a < 0 || $a > 100 || $b < 0 || $b > 100 ) {
+			return array();
+		}
+		return $data;
+	}
+
+	/** @param array<string,mixed> $challenge */
+	private static function math_challenge_answer( array $challenge ): int {
+		$a = (int) ( $challenge['a'] ?? 0 );
+		$b = (int) ( $challenge['b'] ?? 0 );
+		switch ( (string) ( $challenge['op'] ?? '' ) ) {
+			case 'sub':
+				return $a - $b;
+			case 'mul':
+				return $a * $b;
+			case 'add':
+			default:
+				return $a + $b;
+		}
 	}
 
 	/** @return array<string,mixed> */
@@ -604,12 +766,17 @@ final class WPGUARD_Antispam {
 
 	/** @return array{limited:bool,count:int,window:int} */
 	private static function rate_count_and_increment( string $source, string $ip ): array {
+		return self::rate_state( $source, $ip, true );
+	}
+
+	/** @return array{limited:bool,count:int,window:int} */
+	private static function rate_state( string $source, string $ip, bool $increment ): array {
 		$limit_key = 'comment' === $source ? 'antispam_comment_rate_limit' : 'antispam_registration_rate_limit';
 		$window_key = 'comment' === $source ? 'antispam_comment_rate_window' : 'antispam_registration_rate_window';
 		$limit = max( 0, min( 1000, (int) WPGUARD_Settings::get( $limit_key ) ) );
 		$window = max( 1, min( 1440, (int) WPGUARD_Settings::get( $window_key ) ) );
 		if ( 0 === $limit || '' === $ip ) {
-			return array( 'limited' => false, 'count' => 1, 'window' => $window );
+			return array( 'limited' => false, 'count' => $increment ? 1 : 0, 'window' => $window );
 		}
 		$key = 'wpguard_as_rate_' . substr( hash( 'sha256', $source . '|' . $ip ), 0, 40 );
 		$now = time();
@@ -617,13 +784,17 @@ final class WPGUARD_Antispam {
 		$items = is_array( $items ) ? array_map( 'intval', $items ) : array();
 		$cutoff = $now - ( $window * MINUTE_IN_SECONDS );
 		$items = array_values( array_filter( $items, static fn( int $timestamp ): bool => $timestamp >= $cutoff ) );
-		$items[] = $now;
-		$count = count( $items );
-		$storage_limit = max( 20, min( 2000, $limit + 20 ) );
-		if ( $count > $storage_limit ) {
-			$items = array_slice( $items, -$storage_limit );
+		if ( $increment ) {
+			$items[] = $now;
 		}
-		set_transient( $key, $items, $window * MINUTE_IN_SECONDS );
+		$count = count( $items );
+		if ( $increment ) {
+			$storage_limit = max( 20, min( 2000, $limit + 20 ) );
+			if ( $count > $storage_limit ) {
+				$items = array_slice( $items, -$storage_limit );
+			}
+			set_transient( $key, $items, $window * MINUTE_IN_SECONDS );
+		}
 		return array( 'limited' => $count > $limit, 'count' => $count, 'window' => $window );
 	}
 

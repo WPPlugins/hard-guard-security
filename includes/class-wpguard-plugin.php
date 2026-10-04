@@ -22,7 +22,7 @@ final class WPGUARD_Plugin {
 		}
 		$this->booted = true;
 		WPGUARD_Settings::hooks();
-		if ( (string) get_option( 'wpguard_db_version', '' ) !== WPGUARD_VERSION ) {
+		if ( WPGUARD_Activator::needs_upgrade() ) {
 			WPGUARD_Activator::activate_site();
 		}
 		WPGUARD_System_Tweaks::enforce_runtime_settings();
@@ -47,6 +47,7 @@ final class WPGUARD_Plugin {
 		WPGUARD_Privacy::hooks();
 		( new WPGUARD_Donations() )->hooks();
 		if ( is_admin() ) {
+			add_action( 'admin_notices', array( $this, 'scanner_migration_notice' ) );
 			( new WPGUARD_Admin() )->hooks();
 			WPGUARD_Antispam_Admin::instance()->hooks();
 			WPGUARD_Scanner_Admin::instance()->hooks();
@@ -55,6 +56,21 @@ final class WPGUARD_Plugin {
 		add_action( 'wpguard_daily_cleanup', array( 'WPGUARD_Logger', 'cleanup' ) );
 		add_action( 'wp_initialize_site', array( $this, 'activate_new_site' ), 10, 1 );
 		add_action( 'admin_init', array( $this, 'privacy_policy' ) );
+	}
+
+
+	public function scanner_migration_notice(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$notice = get_option( 'wpguard_scanner_migration_notice', array() );
+		if ( ! is_array( $notice ) || empty( $notice['message'] ) ) {
+			return;
+		}
+		delete_option( 'wpguard_scanner_migration_notice' );
+		?>
+		<div class="notice notice-success is-dismissible"><p><strong><?php esc_html_e( 'Hard Guard Security:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( (string) $notice['message'] ); ?></p></div>
+		<?php
 	}
 
 	/** @param WP_Site $site */

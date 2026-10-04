@@ -7,6 +7,14 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 
 final class WPGUARD_Activator {
+	private const SCANNER_SCHEMA_OPTION  = 'wpguard_scanner_schema_version';
+	private const SCANNER_SCHEMA_VERSION = 2;
+
+	public static function needs_upgrade(): bool {
+		return (string) get_option( 'wpguard_db_version', '' ) !== WPGUARD_VERSION
+			|| (int) get_option( self::SCANNER_SCHEMA_OPTION, 0 ) < self::SCANNER_SCHEMA_VERSION;
+	}
+
 	public static function activate( bool $network_wide = false ): void {
 		if ( version_compare( PHP_VERSION, '7.4', '<' ) ) {
 			deactivate_plugins( plugin_basename( WPGUARD_FILE ) );
@@ -32,6 +40,7 @@ final class WPGUARD_Activator {
 
 	public static function activate_site(): void {
 		global $wpdb;
+		$previous_plugin_version = (string) get_option( 'wpguard_db_version', '' );
 		$include = WPGUARD_Filesystem::admin_path( 'includes/upgrade.php' );
 		if ( '' === $include || ! is_readable( $include ) ) {
 			throw new RuntimeException( 'Hard Guard Security could not locate the WordPress database upgrade API.' );
@@ -154,7 +163,7 @@ final class WPGUARD_Activator {
 			id bigint unsigned NOT NULL AUTO_INCREMENT,
 			scan_type varchar(20) NOT NULL DEFAULT 'quick',
 			status varchar(20) NOT NULL DEFAULT 'running',
-			stage varchar(30) NOT NULL DEFAULT 'core_checksums',
+			stage varchar(30) NOT NULL DEFAULT 'discover',
 			total_files bigint unsigned NOT NULL DEFAULT 0,
 			processed_files bigint unsigned NOT NULL DEFAULT 0,
 			findings_count int unsigned NOT NULL DEFAULT 0,
@@ -297,6 +306,8 @@ final class WPGUARD_Activator {
 		dbDelta( $sql_database_findings );
 		dbDelta( $sql_vulnerability_findings );
 
+		self::migrate_scanner_engine( $previous_plugin_version );
+
 		// MySQL 8.0 reserves REFERENCES. Older Hard Guard builds used an unquoted
 		// `references` column, which could prevent this table from being created.
 		// The safe replacement is `reference_urls`. If an older table exists (for
@@ -365,6 +376,62 @@ final class WPGUARD_Activator {
 		WPGUARD_Scanner_Scheduler::sync( WPGUARD_Settings::get_all() );
 		WPGUARD_Server_Rules_Guard::sync_schedule( WPGUARD_Settings::get_all() );
 		WPGUARD_Vulnerability_DB::ensure_schedule();
+	}
+
+
+	/**
+	 * Migrate transient scanner state when the scanner engine changes.
+	 *
+	 * wpguard_scan_files is a disposable work queue, not scan history. Keeping
+	 * queue rows created by an older engine can leave a new scanner attached to
+	 * incompatible discovery state. Completed scan summaries/findings, quarantine
+	 * records, settings and ignored hashes are deliberately preserved.
+	 */
+	private static function migrate_scanner_engine( string $previous_plugin_version ): void {
+		global $wpdb;
+		$stored_schema = (int) get_option( self::SCANNER_SCHEMA_OPTION, 0 );
+		if ( $stored_schema >= self::SCANNER_SCHEMA_VERSION ) {
+			return;
+		}
+
+		$now = current_time( 'mysql', true );
+		$closed_scans = $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE %i SET status = 'failed', stage = 'failed', current_file = '', error_message = %s, finished_at = %s WHERE status = 'running'",
+				self::scans_table(),
+				__( 'The unfinished scan was closed automatically because the scanner engine was upgraded.', 'hard-guard-security' ),
+				$now
+			)
+		); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- One-time migration of plugin-owned scanner state.
+
+		$deleted_queue_rows = $wpdb->query(
+			$wpdb->prepare( 'DELETE FROM %i', self::scan_files_table() )
+		); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- The scan-files table is a disposable scanner work queue.
+
+		if ( false === $closed_scans || false === $deleted_queue_rows ) {
+			if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
+				error_log( 'Hard Guard Security could not finish the scanner-state migration. It will retry on the next request.' ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			}
+			return;
+		}
+
+		// Old automatic step events can still reference a scan that was just closed.
+		wp_clear_scheduled_hook( 'wpguard_scanner_automatic_step' );
+		update_option( self::SCANNER_SCHEMA_OPTION, self::SCANNER_SCHEMA_VERSION, false );
+
+		if ( '' !== $previous_plugin_version ) {
+			update_option(
+				'wpguard_scanner_migration_notice',
+				array(
+					'message' => __( 'Scanner engine upgraded. Old temporary scan state was reset automatically; settings and completed scan findings were preserved.', 'hard-guard-security' ),
+					'from' => $previous_plugin_version,
+					'to' => WPGUARD_VERSION,
+					'closed_scans' => max( 0, (int) $closed_scans ),
+					'queue_rows_removed' => max( 0, (int) $deleted_queue_rows ),
+				),
+				false
+			);
+		}
 	}
 
 	public static function deactivate( bool $network_wide = false ): void {

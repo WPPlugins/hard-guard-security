@@ -27,6 +27,50 @@
 		initialProgressBar.style.width = Math.max(0, Math.min(100, parseInt(initialProgressBar.getAttribute('data-progress') || '0', 10))) + '%';
 	}
 
+	function parseScannerJson(text) {
+		var clean = String(text || '').replace(/^\uFEFF/, '').trim();
+		try {
+			return JSON.parse(clean);
+		} catch (directError) {
+			/*
+			 * Some shared hosts prepend/append PHP warnings or proxy diagnostics to
+			 * admin-ajax.php output. Recover the WordPress JSON object without
+			 * accepting arbitrary non-JSON as a successful scanner response.
+			 */
+			var start = clean.indexOf('{"success"');
+			while (start !== -1) {
+				var depth = 0;
+				var inString = false;
+				var escaped = false;
+				for (var i = start; i < clean.length; i += 1) {
+					var ch = clean.charAt(i);
+					if (inString) {
+						if (escaped) { escaped = false; continue; }
+						if (ch === '\\') { escaped = true; continue; }
+						if (ch === '"') { inString = false; }
+						continue;
+					}
+					if (ch === '"') { inString = true; continue; }
+					if (ch === '{') { depth += 1; }
+					if (ch === '}') {
+						depth -= 1;
+						if (depth === 0) {
+							try {
+								var candidate = JSON.parse(clean.slice(start, i + 1));
+								if (candidate && Object.prototype.hasOwnProperty.call(candidate, 'success')) {
+									return candidate;
+								}
+							} catch (candidateError) {}
+							break;
+						}
+					}
+				}
+				start = clean.indexOf('{"success"', start + 1);
+			}
+			throw directError;
+		}
+	}
+
 	function request(action, data) {
 		var body = new URLSearchParams();
 		body.append('action', action);
@@ -44,9 +88,9 @@
 			return response.text().then(function (text) {
 				var payload;
 				try {
-					payload = JSON.parse(text);
+					payload = parseScannerJson(text);
 				} catch (parseError) {
-					var invalid = new Error(config.messages.invalidResponse);
+					var invalid = new Error(config.messages.invalidResponse + ' (HTTP ' + String(response.status || 0) + ')');
 					invalid.wpguardHttpStatus = response.status;
 					invalid.wpguardResponseText = text.slice(0, 1000);
 					throw invalid;
@@ -335,7 +379,17 @@
 			}
 			finish(status);
 		}).catch(function (error) {
-			resetAfterError(error.message);
+			/*
+			 * A proxy timeout or polluted AJAX body can lose one response after the
+			 * server has committed progress. Give the server a moment to finish, then
+			 * retry status several times. If even status cannot be read, reload into
+			 * recovery mode instead of leaving the scanner frozen.
+			 */
+			wait(900).then(function () {
+				return recoverRunningScan(error, 0);
+			}).catch(function () {
+				reconnectByReload(error.message);
+			});
 		});
 	}
 

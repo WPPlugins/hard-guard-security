@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.17.3
+Stable tag: 1.18.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -39,7 +39,7 @@ https://www.youtube.com/watch?v=CKiPjClNP9A
 = Malware Scanner & Vulnerability Scanner =
 
 * Quick and Full malware scans performed locally with scan history, SHA-256 ignore rules, quarantine, and restoration.
-* Optional read-only Database Malware Scanner for manual Quick/Full scans with separate SQL findings and context-aware behavioural heuristics.
+* Optional read-only Database Malware Scanner for manual Quick/Full scans with separate SQL findings, context-aware behavioural heuristics, and SC-family persistence indicators in options/database triggers.
 * Full and Automatic scans include a separate Vulnerabilities & updates stage for WordPress Core, plugins, and themes.
 * Known-vulnerability matching is performed locally against a signed Hard Guard threat-intelligence database; plugin/theme inventory and scan results are not sent to Hard Guard.
 * Outdated components are identified separately from known vulnerabilities using WordPress' existing local update cache, without Hard Guard forcing an additional inventory request.
@@ -174,7 +174,7 @@ No. Hard Guard reports `Outdated` separately from `Vulnerable`. Outdated means W
 
 = How does Database Malware Scanner work? =
 
-Database Malware Scanner is an optional checkbox for manual scans and is read-only. Quick Scan inspects `wp_options`; Full Scan additionally inspects `wp_posts.post_content` and `wp_postmeta.meta_value` in bounded batches. It combines high-signal behavioural rules with storage context, safe decoding of explicitly encoded payloads, and conservative handling of ordinary content/code examples. Database findings are displayed separately from file findings. It does not modify SQL records.
+Database Malware Scanner is an optional checkbox for manual scans and is read-only. Quick Scan inspects `wp_options`; Full Scan additionally inspects `wp_posts.post_content` and `wp_postmeta.meta_value` in bounded batches. It combines high-signal behavioural rules with storage context, safe decoding of explicitly encoded payloads, SC-family option/transient and gzip+Base64 persistence indicators, plus best-effort review of database triggers on WordPress user tables. Database findings are displayed separately from file findings. It does not modify SQL records.
 
 = Does the malware scanner delete files automatically? =
 
@@ -201,6 +201,55 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.4 =
+* Fixed a Database Scanner false positive where standard WordPress oEmbed markup was rated High because WordPress intentionally hides the embed iframe before JavaScript sizes it.
+* Only the native WordPress oEmbed pattern is exempt from the hidden-external-iframe rule; unrelated hidden iframes remain fully detected.
+
+= 1.18.3 =
+* Added a Suspicious finding for unknown PHP-like files placed directly in wp-content, while expected WordPress drop-ins and common cache configuration files are exempt from this location-only heuristic.
+* Added a High finding for hidden dot-prefixed PHP-like files inside mu-plugins. Normal must-use plugin PHP files remain allowed by location.
+* Location exemptions never skip content analysis; legitimate drop-in paths are still scanned for malware signatures.
+
+= 1.18.2 =
+* Fixed malware-scanner self-detection of the SC auto-prepend signature in Hard Guard Security's own signature definitions.
+* The SC marker is now assembled at runtime, so the scanner still detects the real contiguous marker in other files and database records without embedding that same IOC literally in its own scannable source.
+
+= 1.18.1 =
+* Added automatic scanner-engine state migration during updates.
+* Unfinished legacy scans are closed cleanly and the temporary scan-file queue is reset without deleting settings, completed findings, quarantine records, or ignored hashes.
+* Scanner schema migration retries automatically if the database cannot complete the reset on the first request.
+
+
+
+= 1.18.0 =
+* Rebuilt the malware-scanner startup path as a local-only incremental engine; manual scans no longer call the WordPress checksum API before local file scanning begins.
+* Removed the remote Core checksum/allowlist dependency from malware scanning. Core integrity remains available separately in Tools > File Integrity.
+* File discovery is now bounded by directory-entry count and resumes large directories across multiple AJAX requests instead of processing an entire large directory in one request.
+* Locally discovered scan candidates are queued with bulk INSERTs instead of per-file SELECT + INSERT queries, reducing shared-hosting timeouts and database load.
+* Core-directory files are content-scanned locally without being classified as unexpected merely because a remote filename manifest is unavailable.
+* Legacy in-progress checksum stages are migrated directly into local discovery without contacting an external service.
+
+= 1.17.7 =
+* Harden scanner AJAX parsing against warnings/HTML surrounding otherwise valid WordPress JSON responses.
+* Start scanner response buffering during plugin bootstrap so output emitted before the AJAX handler can be discarded.
+* Batch WordPress core allowlist inserts to avoid thousands of SQL queries in the 2% checksum stage on shared hosting.
+* Retry/recover scanner status instead of freezing after a single lost step response.
+
+= 1.17.6 =
+* Made scanner step/status AJAX responses resilient to PHP notices, warnings, and stray output that would otherwise corrupt JSON while the scan itself continues.
+* Scanner UI now recovers from a single lost/invalid step response by re-reading the active scan status and continuing automatically instead of stopping at a stale percentage.
+* Unexpected AJAX output is discarded from the browser response and, when WP_DEBUG_LOG is enabled, recorded in the PHP debug log for diagnosis.
+
+= 1.17.5 =
+* Added SC detection for the hidden `wp-content/.anything` directory observed on an infected site, including an alert even when the directory is empty.
+* Added generic detection for executable PHP-like files inside any hidden dot-prefixed directory directly under `wp-content`, so randomized hidden directory names remain detectable.
+* Hidden-directory findings are informational scan objects and are not offered to bulk quarantine; contained suspicious files remain individually actionable.
+
+= 1.17.4 =
+* Added targeted detection for the SC self-healing WordPress malware family described by Sucuri in September 2026.
+* File Scanner now checks SC persistence indicators including hidden `wp-content` PHP loaders, SC auto-prepend marker, suspicious `auto_prepend_file` directives, known `hyper-engine-kit` paths, random hex ZIP restore bundles, drop-in/theme rebuild behavior, and shared-memory API use.
+* Database Malware Scanner now flags `sc_*`, `_transient_sc_*`, and `_transient_timeout_sc_*` option names, detects gzip+Base64 option payloads that decompress to PHP, checks SC markers in cron/options, and performs a best-effort read-only audit of database triggers on WordPress user tables.
+* SC option-name matches are High by themselves to limit false positives; stronger payload/loader indicators can elevate the same infection to Critical.
 
 = 1.17.3 =
 * Added optional Antispam protection for the classic WooCommerce My Account registration form.

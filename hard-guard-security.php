@@ -3,7 +3,7 @@
  * Plugin Name: Hard Guard Security
  * Plugin URI: https://github.com/endriu7777/WP-Hard-Guard
  * Description: Login protection, 2FA, audit logs, local malware scanning, vulnerability monitoring, antispam, SSL diagnostics, and WordPress hardening.
- * Version: 1.17.3
+ * Version: 1.18.4
  * Requires at least: 7.0
  * Requires PHP: 7.4
  * Author: Andrzej Kupis
@@ -97,10 +97,27 @@ if ( defined( 'WPGUARD_VERSION' ) || defined( 'WPGUARD_FILE' ) || class_exists( 
 	return;
 }
 
-define( 'WPGUARD_VERSION', '1.17.3' );
+define( 'WPGUARD_VERSION', '1.18.4' );
 define( 'WPGUARD_FILE', __FILE__ );
 define( 'WPGUARD_DIR', plugin_dir_path( __FILE__ ) );
 define( 'WPGUARD_URL', plugin_dir_url( __FILE__ ) );
+
+/*
+ * Start buffering scanner AJAX output as early as this plugin can. Some hosts
+ * or third-party plugins print warnings during plugin bootstrap, before the
+ * scanner AJAX handler itself runs. Those bytes would otherwise corrupt the
+ * JSON response even if the scanner step completed successfully.
+ */
+if ( defined( 'DOING_AJAX' ) && DOING_AJAX && isset( $_REQUEST['action'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read only to protect the scanner response channel during bootstrap.
+	$wpguard_bootstrap_ajax_action = (string) wp_unslash( $_REQUEST['action'] ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	if ( in_array( $wpguard_bootstrap_ajax_action, array( 'wpguard_scanner_start', 'wpguard_scanner_step', 'wpguard_scanner_status' ), true ) ) {
+		if ( ! defined( 'WPGUARD_SCANNER_AJAX_BUFFER_BASE' ) ) {
+			define( 'WPGUARD_SCANNER_AJAX_BUFFER_BASE', ob_get_level() );
+		}
+		ob_start();
+	}
+	unset( $wpguard_bootstrap_ajax_action );
+}
 
 require_once WPGUARD_DIR . 'includes/class-wpguard-language.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-settings.php';

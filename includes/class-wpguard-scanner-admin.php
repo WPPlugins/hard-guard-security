@@ -111,10 +111,10 @@ final class WPGUARD_Scanner_Admin {
 					<button type="button" class="button button-primary button-hero wpguard-scanner-start" data-scan-type="quick"><?php esc_html_e( 'Quick Scan', 'hard-guard-security' ); ?></button>
 					<button type="button" class="button button-secondary button-hero wpguard-scanner-start" data-scan-type="full"><?php esc_html_e( 'Full Scan', 'hard-guard-security' ); ?></button>
 				</div>
-				<label class="wpguard-check wpguard-database-scan-option"><input type="checkbox" id="wpguard-scanner-database-scan" value="1"> <strong><?php esc_html_e( 'Database Malware Scanner', 'hard-guard-security' ); ?></strong> — <?php esc_html_e( 'also inspect WordPress database content for high-confidence malicious behaviour (read-only)', 'hard-guard-security' ); ?></label>
+				<label class="wpguard-check wpguard-database-scan-option"><input type="checkbox" id="wpguard-scanner-database-scan" value="1"> <strong><?php esc_html_e( 'Database Malware Scanner', 'hard-guard-security' ); ?></strong> — <?php esc_html_e( 'also inspect WordPress database content and persistence metadata for high-confidence malicious behaviour, including SC-family indicators (read-only)', 'hard-guard-security' ); ?></label>
 				<p class="description"><?php esc_html_e( 'Quick Scan checks wp_options. Full Scan checks wp_options, wp_posts content and wp_postmeta. Database records are never modified or cleaned automatically.', 'hard-guard-security' ); ?></p>
 				<div class="wpguard-grid">
-					<div><h3><?php esc_html_e( 'Quick Scan', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Checks for executable files in uploads, double extensions, PHP hidden in static files, unexpected executable additions to core directories, and dangerous execution chains controlled by request data. Normal checksum differences, permissions and symlinks are not reported as malware.', 'hard-guard-security' ); ?></p></div>
+					<div><h3><?php esc_html_e( 'Quick Scan', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Checks for executable files in uploads, double extensions, PHP hidden in static files, suspicious persistence locations, and dangerous execution chains controlled by request data. Core checksum verification is kept separate in File Integrity so malware scanning stays local and incremental. Permissions and symlinks are not reported as malware.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'Full Scan', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Indexes the whole WordPress directory and scans supported code, text and small image files. After file scanning, it separately checks WordPress Core, plugin and theme versions for known vulnerabilities and locally known updates. This can take a long time on large sites.', 'hard-guard-security' ); ?></p></div>
 				</div>
 
@@ -221,11 +221,11 @@ final class WPGUARD_Scanner_Admin {
 					<p class="description"><?php esc_html_e( 'False alarm changes only the current result. Ignoring stores the current SHA-256 hash, so a modified version of the file will be detected again. Quarantine moves the file and can break the website.', 'hard-guard-security' ); ?></p>
 					<p id="wpguard-scanner-bulk-result" class="wpguard-scanner-bulk-result" aria-live="polite"></p>
 				</div>
-				<div class="wpguard-table-wrap"><table class="widefat striped wpguard-scanner-results"><thead><tr><th class="wpguard-scanner-select-column"><label><input type="checkbox" id="wpguard-scanner-select-all" aria-label="<?php esc_attr_e( 'Select all open findings on this page', 'hard-guard-security' ); ?>"> <span><?php esc_html_e( 'Select all open findings on this page', 'hard-guard-security' ); ?></span></label></th><th><?php esc_html_e( 'Severity', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'File', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Reasons', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Details', 'hard-guard-security' ); ?></th></tr></thead><tbody>
-				<?php if ( empty( $findings ) ) : ?><tr><td colspan="5"><?php esc_html_e( 'No findings match this view.', 'hard-guard-security' ); ?></td></tr><?php else : foreach ( $findings as $finding ) : $rules = json_decode( (string) $finding->rules, true ); ?>
+				<div class="wpguard-table-wrap"><table class="widefat striped wpguard-scanner-results"><thead><tr><th class="wpguard-scanner-select-column"><label><input type="checkbox" id="wpguard-scanner-select-all" aria-label="<?php esc_attr_e( 'Select all open findings on this page', 'hard-guard-security' ); ?>"> <span><?php esc_html_e( 'Select all open findings on this page', 'hard-guard-security' ); ?></span></label></th><th><?php esc_html_e( 'Severity', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'File / directory', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Reasons', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Details', 'hard-guard-security' ); ?></th></tr></thead><tbody>
+				<?php if ( empty( $findings ) ) : ?><tr><td colspan="5"><?php esc_html_e( 'No findings match this view.', 'hard-guard-security' ); ?></td></tr><?php else : foreach ( $findings as $finding ) : $rules = json_decode( (string) $finding->rules, true ); $directory_finding = false; foreach ( is_array( $rules ) ? $rules : array() as $finding_rule ) { if ( in_array( (string) ( $finding_rule['code'] ?? '' ), array( 'hidden_wp_content_directory', 'sc_observed_anything_directory' ), true ) ) { $directory_finding = true; break; } } ?>
 					<tr data-finding-id="<?php echo esc_attr( (string) $finding->id ); ?>">
 						<?php /* translators: %s: runtime value shown in this message. */ ?>
-						<th class="wpguard-scanner-select-column"><?php if ( 'open' === (string) $finding->status ) : ?><input type="checkbox" class="wpguard-scanner-finding-select" value="<?php echo esc_attr( (string) $finding->id ); ?>" aria-label="<?php echo esc_attr( sprintf( __( 'Select %s', 'hard-guard-security' ), (string) $finding->relative_path ) ); ?>"><?php else : ?><span aria-hidden="true">—</span><?php endif; ?></th>
+						<th class="wpguard-scanner-select-column"><?php if ( 'open' === (string) $finding->status && ! $directory_finding ) : ?><input type="checkbox" class="wpguard-scanner-finding-select" value="<?php echo esc_attr( (string) $finding->id ); ?>" aria-label="<?php echo esc_attr( sprintf( __( 'Select %s', 'hard-guard-security' ), (string) $finding->relative_path ) ); ?>"><?php else : ?><span aria-hidden="true">—</span><?php endif; ?></th>
 						<td><span class="wpguard-scanner-severity <?php echo esc_attr( (string) $finding->severity ); ?>"><?php echo esc_html( WPGUARD_Scanner::severity_label( (string) $finding->severity ) . ' ' . (int) $finding->score ); ?></span><br><small><?php echo esc_html( $status_labels[ (string) $finding->status ] ?? (string) $finding->status ); ?></small></td>
 						<td><code><?php echo esc_html( (string) $finding->relative_path ); ?></code><br><small>SHA-256: <?php echo esc_html( (string) $finding->file_hash ?: '—' ); ?></small></td>
 						<td><ul><?php foreach ( is_array( $rules ) ? $rules : array() as $rule ) : ?><li><strong><?php echo esc_html( (string) ( $rule['code'] ?? '' ) ); ?></strong> — <?php echo esc_html( WPGUARD_Scanner::finding_rule_label( (string) ( $rule['code'] ?? '' ), (string) ( $rule['label'] ?? '' ) ) ); ?></li><?php endforeach; ?></ul></td>
@@ -341,9 +341,7 @@ final class WPGUARD_Scanner_Admin {
 			$database_scan = ! empty( $_POST['database_scan'] ) && '1' === (string) wp_unslash( $_POST['database_scan'] );
 			$result = WPGUARD_Scanner::start( $type, get_current_user_id(), 'manual', $database_scan );
 		} catch ( Throwable $exception ) {
-			while ( ob_get_level() > $buffer_level ) {
-				ob_end_clean();
-			}
+			$this->discard_scanner_ajax_output( $buffer_level, 'start-error' );
 			if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
 				error_log( 'Hard Guard Security Scanner start error: ' . $exception->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 			}
@@ -353,37 +351,66 @@ final class WPGUARD_Scanner_Admin {
 			);
 		}
 
-		$unexpected_output = '';
-		while ( ob_get_level() > $buffer_level ) {
-			$chunk = ob_get_clean();
-			if ( is_string( $chunk ) ) {
-				$unexpected_output = $chunk . $unexpected_output;
-			}
-		}
-		if ( '' !== trim( $unexpected_output ) && defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
-			error_log( 'Hard Guard Security Scanner discarded unexpected start output: ' . substr( wp_strip_all_tags( $unexpected_output ), 0, 2000 ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
-		}
+		$this->discard_scanner_ajax_output( $buffer_level, 'start' );
 
 		isset( $result['error'] ) ? wp_send_json_error( $result, 400 ) : wp_send_json_success( $result );
 	}
 
 	public function ajax_step(): void {
 		$this->guard_ajax();
-		$result = WPGUARD_Scanner::step( absint( $_POST['scan_id'] ?? 0 ) );
+
+		/*
+		 * A scan step may touch thousands of third-party files and directories.
+		 * Misconfigured hosts/plugins sometimes emit notices or warnings while that
+		 * happens. The scan can still advance successfully, but any stray output
+		 * before wp_send_json_* corrupts the AJAX JSON response. Keep the response
+		 * channel clean, just as ajax_start() does.
+		 */
+		$buffer_level = ob_get_level();
+		ob_start();
+
+		try {
+			$result = WPGUARD_Scanner::step( absint( $_POST['scan_id'] ?? 0 ) );
+		} catch ( Throwable $exception ) {
+			$this->discard_scanner_ajax_output( $buffer_level, 'step-error' );
+			if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
+				error_log( 'Hard Guard Security Scanner step error: ' . $exception->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			}
+			wp_send_json_error(
+				array( 'error' => __( 'Hard Guard Security could not process this scan step. Check the PHP error log for details.', 'hard-guard-security' ) ),
+				500
+			);
+		}
+
+		$this->discard_scanner_ajax_output( $buffer_level, 'step' );
 		isset( $result['error'] ) && empty( $result['scan_id'] ) ? wp_send_json_error( $result, 400 ) : wp_send_json_success( $result );
 	}
 
 	public function ajax_status(): void {
 		$this->guard_ajax();
-		$scan_id = absint( $_POST['scan_id'] ?? 0 );
-		if ( $scan_id < 1 ) {
-			$latest = WPGUARD_Scanner::latest_scan();
-			if ( ! $latest || 'running' !== (string) $latest->status ) {
-				wp_send_json_error( array( 'error' => __( 'No running Hard Guard Security scan was found.', 'hard-guard-security' ) ), 404 );
+		$buffer_level = ob_get_level();
+		ob_start();
+
+		try {
+			$scan_id = absint( $_POST['scan_id'] ?? 0 );
+			if ( $scan_id < 1 ) {
+				$latest = WPGUARD_Scanner::latest_scan();
+				if ( ! $latest || 'running' !== (string) $latest->status ) {
+					$this->discard_scanner_ajax_output( $buffer_level, 'status' );
+					wp_send_json_error( array( 'error' => __( 'No running Hard Guard Security scan was found.', 'hard-guard-security' ) ), 404 );
+				}
+				$scan_id = (int) $latest->id;
 			}
-			$scan_id = (int) $latest->id;
+			$result = WPGUARD_Scanner::status( $scan_id );
+		} catch ( Throwable $exception ) {
+			$this->discard_scanner_ajax_output( $buffer_level, 'status-error' );
+			if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
+				error_log( 'Hard Guard Security Scanner status error: ' . $exception->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			}
+			wp_send_json_error( array( 'error' => __( 'Hard Guard Security could not read the scan status.', 'hard-guard-security' ) ), 500 );
 		}
-		$result = WPGUARD_Scanner::status( $scan_id );
+
+		$this->discard_scanner_ajax_output( $buffer_level, 'status' );
 		isset( $result['error'] ) ? wp_send_json_error( $result, 404 ) : wp_send_json_success( $result );
 	}
 
@@ -557,6 +584,29 @@ final class WPGUARD_Scanner_Admin {
 	private function guard(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'You do not have permission to manage Hard Guard Security Scanner.', 'hard-guard-security' ), '', array( 'response' => 403 ) );
+		}
+	}
+
+	/**
+	 * Remove notices/warnings accidentally printed during scanner AJAX work so
+	 * the browser always receives valid JSON. Preserve diagnostics in debug.log.
+	 */
+	private function discard_scanner_ajax_output( int $buffer_level, string $context ): void {
+		$target_level = $buffer_level;
+		if ( defined( 'WPGUARD_SCANNER_AJAX_BUFFER_BASE' ) ) {
+			$target_level = min( $target_level, max( 0, (int) WPGUARD_SCANNER_AJAX_BUFFER_BASE ) );
+		}
+
+		$unexpected_output = '';
+		while ( ob_get_level() > $target_level ) {
+			$chunk = ob_get_clean();
+			if ( is_string( $chunk ) ) {
+				$unexpected_output = $chunk . $unexpected_output;
+			}
+		}
+
+		if ( '' !== trim( $unexpected_output ) && defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
+			error_log( 'Hard Guard Security Scanner discarded unexpected ' . sanitize_key( $context ) . ' output: ' . substr( wp_strip_all_tags( $unexpected_output ), 0, 2000 ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
 		}
 	}
 

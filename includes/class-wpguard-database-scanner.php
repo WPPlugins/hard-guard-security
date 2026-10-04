@@ -37,6 +37,21 @@ final class WPGUARD_Database_Scanner {
 			return false;
 		}
 
+		/*
+		 * SC-style persistence can also live outside ordinary WordPress rows.
+		 * Check database triggers once per opt-in database scan before walking the
+		 * regular content batches. WordPress core does not create triggers on its
+		 * users/usermeta tables, so they are worth surfacing for review, especially
+		 * when the trigger body attempts to recreate privileged users.
+		 */
+		if ( empty( $db['persistence_metadata_checked'] ) ) {
+			self::scan_persistence_metadata( (int) $scan->id );
+			$db['persistence_metadata_checked'] = true;
+			$context['database_scan'] = $db;
+			self::save_context( (int) $scan->id, $context, __( 'Checking database persistence metadata…', 'hard-guard-security' ) );
+			return false;
+		}
+
 		$targets = isset( $db['targets'] ) && is_array( $db['targets'] ) ? array_values( $db['targets'] ) : array();
 		$target_index = max( 0, (int) ( $db['target_index'] ?? 0 ) );
 		if ( $target_index >= count( $targets ) ) {
@@ -135,7 +150,8 @@ final class WPGUARD_Database_Scanner {
 	private static function fetch_batch( string $target, int $last_id ): array {
 		global $wpdb;
 		if ( 'options' === $target ) {
-			return (array) $wpdb->get_results( $wpdb->prepare( "SELECT option_id, option_name, option_value, autoload FROM %i WHERE option_id > %d AND option_value <> '' ORDER BY option_id ASC LIMIT %d", $wpdb->options, $last_id, self::BATCH_SIZE ) );
+			/* option_name itself can be the IOC (for example sc_* control rows). */
+			return (array) $wpdb->get_results( $wpdb->prepare( 'SELECT option_id, option_name, option_value, autoload FROM %i WHERE option_id > %d ORDER BY option_id ASC LIMIT %d', $wpdb->options, $last_id, self::BATCH_SIZE ) );
 		}
 		if ( 'posts' === $target ) {
 			return (array) $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type, post_status, post_title, post_content FROM %i WHERE ID > %d AND post_content <> '' AND post_type <> 'revision' ORDER BY ID ASC LIMIT %d", $wpdb->posts, $last_id, self::BATCH_SIZE ) );
@@ -194,15 +210,17 @@ final class WPGUARD_Database_Scanner {
 	 */
 	public static function analyse_record( array $record ): array {
 		$value = (string) ( $record['value'] ?? '' );
-		if ( '' === $value ) {
-			return array( 'score' => 0, 'rules' => array(), 'excerpt' => '' );
-		}
 		if ( strlen( $value ) > self::MAX_VALUE_BYTES ) {
 			$value = substr( $value, 0, self::MAX_VALUE_BYTES );
 		}
 
 		$rules = array();
 		$first_offset = null;
+		self::analyse_sc_persistence_iocs( $value, $rules, $first_offset, $record );
+		if ( '' === $value ) {
+			$rules = self::deduplicate_rules( $rules );
+			return array( 'score' => self::aggregate_score( $rules ), 'rules' => $rules, 'excerpt' => '' );
+		}
 		$safe_code_context = self::safe_code_context( $record );
 		$context_risk = self::context_risk_score( $record );
 		$php_behaviour_relevant = self::php_behaviour_relevant( $record );
@@ -251,6 +269,168 @@ final class WPGUARD_Database_Scanner {
 		);
 	}
 
+	/**
+	 * High-confidence indicators for the SC self-healing WordPress malware family.
+	 * These checks are intentionally local/read-only and focus on published
+	 * persistence artifacts rather than a single filename, because filenames can
+	 * vary between infections.
+	 *
+	 * @param array<int,array<string,mixed>> $rules
+	 * @param array<string,mixed>            $record
+	 */
+	private static function analyse_sc_persistence_iocs( string $value, array &$rules, ?int &$first_offset, array $record ): void {
+		$target = (string) ( $record['target'] ?? '' );
+		$key = (string) ( $record['key'] ?? '' );
+		$key_lower = strtolower( $key );
+
+		if ( 'options' === $target && preg_match( '/^(?:sc_|_transient_sc_|_transient_timeout_sc_)/i', $key ) ) {
+			$rules[] = array(
+				'code'  => 'db_sc_control_option_name',
+				'label' => __( 'The option name matches the sc_* control/transient pattern used by the SC self-healing WordPress backdoor.', 'hard-guard-security' ),
+				'score' => 90,
+			);
+			$first_offset = self::earlier_offset( $first_offset, 0 );
+		}
+
+		if ( '' === $value ) {
+			return;
+		}
+
+		$sc_marker = 'SC_' . 'AUTO_PREPEND';
+		if ( false !== stripos( $value, $sc_marker ) ) {
+			$rules[] = array(
+				'code'  => 'db_sc_autoprepend_marker',
+				'label' => __( 'Database content contains the SC auto-prepend guard marker associated with the SC persistence loader.', 'hard-guard-security' ),
+				'score' => 120,
+			);
+			$first_offset = self::earlier_offset( $first_offset, (int) stripos( $value, $sc_marker ) );
+		}
+
+		if ( preg_match( '/(?:BEGIN|END)[^\r\n]{0,60}\bSC_[A-Z0-9_]{2,}/i', $value, $marker, PREG_OFFSET_CAPTURE ) ) {
+			$rules[] = array(
+				'code'  => 'db_sc_bounded_marker',
+				'label' => __( 'Database content contains an SC_-style begin/end marker associated with the published self-healing backdoor.', 'hard-guard-security' ),
+				'score' => 110,
+			);
+			$first_offset = self::earlier_offset( $first_offset, (int) $marker[0][1] );
+		}
+
+		$cron_sc_pattern = '~(?:' . preg_quote( $sc_marker, '~' ) . '|hyper-engine-kit|(?:^|[\\/])\.?[a-f0-9]{6,16}\.php\b)~i';
+		if ( 'options' === $target && 'cron' === $key_lower && preg_match( $cron_sc_pattern, $value, $cron_match, PREG_OFFSET_CAPTURE ) ) {
+			$rules[] = array(
+				'code'  => 'db_sc_cron_persistence',
+				'label' => __( 'The WordPress cron option references an SC-family marker or published restore component.', 'hard-guard-security' ),
+				'score' => 115,
+			);
+			$first_offset = self::earlier_offset( $first_offset, (int) $cron_match[0][1] );
+		}
+
+		if ( 'options' === $target ) {
+			self::analyse_sc_gzip_option_payload( $value, $rules, $first_offset, $key );
+		}
+	}
+
+	/** @param array<int,array<string,mixed>> $rules */
+	private static function analyse_sc_gzip_option_payload( string $value, array &$rules, ?int &$first_offset, string $key ): void {
+		if ( strlen( $value ) < 1024 || ! function_exists( 'gzdecode' ) ) {
+			return;
+		}
+		if ( ! preg_match( '/H4sI[A-Za-z0-9+\/=\r\n]{512,}/', $value, $match, PREG_OFFSET_CAPTURE ) ) {
+			return;
+		}
+
+		$encoded = preg_replace( '/\s+/', '', (string) $match[0][0] );
+		if ( ! is_string( $encoded ) || strlen( $encoded ) > 4 * self::MAX_DECODE_BYTES ) {
+			return;
+		}
+		$compressed = base64_decode( $encoded, true );
+		if ( ! is_string( $compressed ) || strlen( $compressed ) < 16 || "\x1f\x8b" !== substr( $compressed, 0, 2 ) ) {
+			return;
+		}
+		$decoded = @gzdecode( $compressed, self::MAX_DECODE_BYTES ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Malformed attacker-controlled compressed data must fail closed without emitting warnings.
+		if ( ! is_string( $decoded ) || '' === $decoded ) {
+			return;
+		}
+		if ( false === stripos( $decoded, '<?php' ) && ! preg_match( '/<\?(?:=)?/', $decoded ) ) {
+			return;
+		}
+
+		$score = preg_match( '/^[a-f0-9]{12,64}$/i', $key ) ? 125 : 105;
+		$rules[] = array(
+			'code'  => 'db_sc_gzip_php_payload',
+			'label' => __( 'A WordPress option contains a gzip+Base64 payload that decompresses to PHP code, matching the SC database persistence technique.', 'hard-guard-security' ),
+			'score' => $score,
+		);
+		$first_offset = self::earlier_offset( $first_offset, (int) $match[0][1] );
+	}
+
+	/**
+	 * Inspect database triggers related to WordPress users. This is best-effort:
+	 * hosts may deny access to information_schema.TRIGGERS, in which case the
+	 * normal database scan continues without error.
+	 */
+	private static function scan_persistence_metadata( int $scan_id ): void {
+		global $wpdb;
+		$db_name = defined( 'DB_NAME' ) ? (string) DB_NAME : (string) ( $wpdb->dbname ?? '' );
+		if ( '' === $db_name ) {
+			return;
+		}
+		$users_table = (string) $wpdb->users;
+		$usermeta_table = (string) $wpdb->usermeta;
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				'SELECT TRIGGER_NAME, EVENT_OBJECT_TABLE, EVENT_MANIPULATION, ACTION_TIMING, ACTION_STATEMENT FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = %s AND EVENT_OBJECT_TABLE IN (%s, %s) LIMIT 50',
+				$db_name,
+				$users_table,
+				$usermeta_table
+			)
+		);
+		if ( ! is_array( $rows ) || empty( $rows ) ) {
+			return;
+		}
+
+		foreach ( $rows as $row ) {
+			$statement = (string) ( $row->ACTION_STATEMENT ?? '' );
+			$rules = array(
+				array(
+					'code'  => 'db_wordpress_user_trigger',
+					'label' => __( 'A database trigger exists on a WordPress users/usermeta table. WordPress core does not require such triggers; review it for persistence.', 'hard-guard-security' ),
+					'score' => 80,
+				),
+			);
+			if ( preg_match( '/(?:administrator|capabilities|user_pass|user_login|insert\s+into[\s\S]{0,600}user(?:meta|s))/i', $statement ) ) {
+				$rules[] = array(
+					'code'  => 'db_privileged_user_recreation_trigger',
+					'label' => __( 'The database trigger appears able to recreate or modify a privileged WordPress account, consistent with persistence behavior.', 'hard-guard-security' ),
+					'score' => 120,
+				);
+			}
+			$rules = self::deduplicate_rules( $rules );
+			$record = array(
+				'target'  => 'database_trigger',
+				'table'   => 'information_schema.TRIGGERS',
+				'id'      => 0,
+				'column'  => 'ACTION_STATEMENT',
+				'key'     => (string) ( $row->TRIGGER_NAME ?? '' ),
+				'value'   => $statement,
+				'context' => array(
+					'event_object_table' => (string) ( $row->EVENT_OBJECT_TABLE ?? '' ),
+					'event_manipulation' => (string) ( $row->EVENT_MANIPULATION ?? '' ),
+					'action_timing'       => (string) ( $row->ACTION_TIMING ?? '' ),
+				),
+			);
+			self::add_finding(
+				$scan_id,
+				$record,
+				array(
+					'score'   => self::aggregate_score( $rules ),
+					'rules'   => $rules,
+					'excerpt' => self::safe_excerpt( $statement, 0, $record ),
+				)
+			);
+		}
+	}
+
 	/** @param array<int,array<string,mixed>> $rules */
 	private static function analyse_javascript( string $value, array &$rules, ?int &$first_offset, array $record, bool $safe_code_context ): void {
 		$has_script = false !== stripos( $value, '<script' ) || preg_match( '/\b(?:window\.)?(?:location|document\.location)\b/i', $value );
@@ -283,7 +463,7 @@ final class WPGUARD_Database_Scanner {
 	private static function analyse_hidden_markup( string $value, array &$rules, ?int &$first_offset ): void {
 		if ( preg_match( '/<iframe\b[^>]*(?:width\s*=\s*[\'\"]?0|height\s*=\s*[\'\"]?0|display\s*:\s*none|visibility\s*:\s*hidden)[^>]*>/is', $value, $match, PREG_OFFSET_CAPTURE ) ) {
 			$iframe = (string) $match[0][0];
-			if ( ! empty( self::external_urls( $iframe ) ) ) {
+			if ( ! self::is_standard_wordpress_oembed( $value, $iframe ) && ! empty( self::external_urls( $iframe ) ) ) {
 				$rules[] = array( 'code' => 'db_hidden_external_iframe', 'label' => __( 'Database content contains a hidden or zero-size iframe that loads an external URL.', 'hard-guard-security' ), 'score' => 80 );
 				$first_offset = self::earlier_offset( $first_offset, (int) $match[0][1] );
 			}
@@ -406,6 +586,24 @@ final class WPGUARD_Database_Scanner {
 				break;
 			}
 		}
+	}
+
+	/**
+	 * Recognise the markup generated by WordPress' native oEmbed handler.
+	 *
+	 * WordPress intentionally renders its embed iframe as visibility:hidden until
+	 * wp-embed.js sizes it. Without this exemption, legitimate external embeds are
+	 * indistinguishable from the scanner's hidden-iframe heuristic. Requiring the
+	 * complete WordPress marker set keeps generic hidden iframes covered.
+	 */
+	private static function is_standard_wordpress_oembed( string $value, string $iframe ): bool {
+		$has_iframe_class = 1 === preg_match( '/\bclass\s*=\s*([\'\"])[^\'\"]*\bwp-embedded-content\b[^\'\"]*\1/i', $iframe );
+		$has_sandbox = 1 === preg_match( '/\bsandbox\s*=\s*([\'\"])[^\'\"]*\ballow-scripts\b[^\'\"]*\1/i', $iframe );
+		$has_restricted = 1 === preg_match( '/\bsecurity\s*=\s*([\'\"])restricted\1/i', $iframe );
+		$has_embed_src = 1 === preg_match( '/\bsrc\s*=\s*([\'\"])https?:\/\/[^\'\"<>\s]+\/embed\/(?:[^\'\"<>\s]*)?\1/i', $iframe );
+		$has_embed_blockquote = 1 === preg_match( '/<blockquote\b[^>]*\bclass\s*=\s*([\'\"])[^\'\"]*\bwp-embedded-content\b[^\'\"]*\1[^>]*>/i', $value );
+
+		return $has_iframe_class && $has_sandbox && $has_restricted && $has_embed_src && $has_embed_blockquote;
 	}
 
 	/** @return array<int,string> */

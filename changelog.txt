@@ -1,3 +1,47 @@
+= 1.18.4 =
+* Database Scanner: recognise native WordPress oEmbed markup so its intentionally hidden `wp-embedded-content` iframe is not misclassified as a High-risk hidden external iframe.
+* The exemption requires the full WordPress oEmbed marker set; generic hidden external iframes remain High and other malware rules still analyse the same database value.
+
+= 1.18.3 =
+* Scanner: flag unexpected PHP files directly in wp-content as Suspicious while keeping known WordPress drop-ins and common cache config paths location-allowlisted.
+* Scanner: flag hidden dot-prefixed PHP-like files in wp-content/mu-plugins as High without treating normal must-use plugin PHP files as suspicious.
+* Scanner: location allowlisting does not skip content analysis, so known drop-ins remain fully malware-scanned.
+
+= 1.18.2 =
+* Fixed false-positive self-detection of the SC auto-prepend marker in Hard Guard Security scanner source files.
+* Detection still matches the real contiguous marker in scanned files and database values; only the scanner source representation was split so it no longer matches itself.
+
+= 1.18.1 =
+* Added automatic scanner-engine state migration during updates.
+* Resets only transient scanner queue/state while preserving completed scan findings, settings, quarantine records, and ignored hashes.
+* Closes unfinished scans cleanly and retries migration if the database operation fails.
+
+= 1.18.0 =
+- Rebuilt scanner startup as a local-only incremental engine with no WordPress checksum API dependency.
+- Bounded file discovery across AJAX requests and bulk-queued discovered files to avoid shared-hosting timeouts.
+- Kept Core integrity checks separate from malware scanning and preserved legacy scan-state migration.
+
+= 1.17.7 =
+* Harden scanner AJAX responses against output pollution before/after scanner handlers.
+* Recover valid WordPress JSON embedded in warning/proxy output and automatically reconnect after lost responses.
+* Batch core allowlist database inserts to reduce the 2% checksum stage from thousands of queries to a few batched inserts.
+
+= 1.17.6 =
+* Made scanner step/status AJAX responses resilient to PHP notices, warnings, and stray output that would otherwise corrupt JSON while the scan itself continues.
+* Scanner UI now recovers from a single lost/invalid step response by re-reading the active scan status and continuing automatically instead of stopping at a stale percentage.
+* Unexpected AJAX output is discarded from the browser response and, when WP_DEBUG_LOG is enabled, recorded in the PHP debug log for diagnosis.
+
+= 1.17.5 =
+* Added SC detection for the hidden `wp-content/.anything` directory observed on an infected site, including an alert even when the directory is empty.
+* Added generic detection for executable PHP-like files inside any hidden dot-prefixed directory directly under `wp-content`, so randomized hidden directory names remain detectable.
+* Hidden-directory findings are informational scan objects and are not offered to bulk quarantine; contained suspicious files remain individually actionable.
+
+= 1.17.4 =
+* Added targeted detection for the SC self-healing WordPress malware family described by Sucuri in September 2026.
+* File Scanner now checks hidden `wp-content` PHP loaders, SC auto-prepend marker, suspicious `auto_prepend_file` directives, known `hyper-engine-kit` paths, random hex ZIP restore bundles, drop-in/theme rebuild behavior, and shared-memory API use.
+* Database Malware Scanner now flags `sc_*`, `_transient_sc_*`, and `_transient_timeout_sc_*` option names, detects gzip+Base64 option payloads that decompress to PHP, checks SC markers in cron/options, and performs a best-effort read-only audit of database triggers on WordPress user tables.
+* SC option-name matches are High by themselves to limit false positives; stronger payload/loader indicators can elevate the same infection to Critical.
+
 = 1.17.3 =
 * Added optional Antispam protection for the classic WooCommerce My Account registration form.
 * Added optional Antispam protection and a separate per-IP rate limit for the classic WooCommerce lost-password request form.

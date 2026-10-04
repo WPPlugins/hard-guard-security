@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 final class WPGUARD_Scanner {
 	private const MAX_FILES             = 100000;
-	private const DISCOVERY_DIRS_BATCH  = 24;
+	private const DISCOVERY_ENTRIES_BATCH = 350;
 	private const SCAN_FILES_BATCH      = 10;
 	private const MAX_FINDINGS_PER_SCAN = 2000;
 	private const OPTION_IGNORED_HASHES = 'wpguard_scanner_ignored_hashes';
@@ -40,6 +40,7 @@ final class WPGUARD_Scanner {
 			return array( 'error' => __( 'Hard Guard Security could not determine the WordPress installation directory.', 'hard-guard-security' ) );
 		}
 		$context  = array(
+			'engine_version'        => 2,
 			'root'                  => $root,
 			'dir_queue'             => array( $root ),
 			'directories_processed' => 0,
@@ -63,7 +64,7 @@ final class WPGUARD_Scanner {
 			array(
 				'scan_type'       => $type,
 				'status'          => 'running',
-				'stage'           => 'core_allowlist',
+				'stage'           => 'discover',
 				'total_files'     => 0,
 				'processed_files' => 0,
 				'findings_count'  => 0,
@@ -71,7 +72,7 @@ final class WPGUARD_Scanner {
 				'high_count'      => 0,
 				'suspicious_count'=> 0,
 				'low_count'       => 0,
-				'current_file'    => '',
+				'current_file'    => __( 'Preparing local file index…', 'hard-guard-security' ),
 				'context'         => wp_json_encode( $context ),
 				'error_message'   => '',
 				'started_by'      => $user_id,
@@ -170,11 +171,11 @@ final class WPGUARD_Scanner {
 		$stage     = (string) $scan->stage;
 		$progress  = 0;
 		if ( in_array( $stage, array( 'core_allowlist', 'core_checksums' ), true ) ) {
-			$progress = 2;
+			$progress = 1;
 		} elseif ( 'plugin_checksums' === $stage ) {
 			$progress = 4;
 		} elseif ( 'discover' === $stage ) {
-			$progress = 9;
+			$progress = 4;
 		} elseif ( 'scan' === $stage ) {
 			$context = self::decode_context( $scan );
 			$db_enabled = ! empty( $context['database_scan']['enabled'] );
@@ -669,39 +670,20 @@ final class WPGUARD_Scanner {
 
 	/** @param object $scan */
 	private static function prepare_core_checksums( $scan ): void {
-		global $wp_version, $wp_local_package;
-		if ( ! function_exists( 'get_core_checksums' ) ) {
-			$include = WPGUARD_Filesystem::admin_path( 'includes/update.php' );
-			if ( is_readable( $include ) ) {
-				require_once $include;
-			}
-		}
+		/*
+		 * Scanner engine 2 is intentionally local-only. Older scan rows can still
+		 * contain the legacy core_allowlist/core_checksums stages, so transition
+		 * them directly into discovery without contacting api.wordpress.org.
+		 * Core integrity/checksum verification belongs to Tools > File Integrity.
+		 */
 		$context = self::decode_context( $scan );
-		if ( function_exists( 'get_core_checksums' ) ) {
-			$version   = is_string( $wp_version ) ? $wp_version : get_bloginfo( 'version' );
-			$locale    = ! empty( $wp_local_package ) ? (string) $wp_local_package : get_locale();
-			$checksums = get_core_checksums( $version, $locale );
-			if ( is_array( $checksums ) ) {
-				foreach ( $checksums as $path => $hash ) {
-					/*
-					 * Scanner uses the official list only as a filename allowlist
-					 * for wp-admin/wp-includes. Modified and missing Core files
-					 * are handled by Tools > File Integrity, not malware findings.
-					 */
-					self::enqueue_file( (int) $scan->id, (string) $path, (string) $hash, 'wordpress-core-allowlist:' . $version . ':' . $locale, 'core' );
-				}
-			} else {
-				$context['notes'][] = __( 'The official WordPress core filename allowlist was unavailable. Unexpected core-file detection may be less precise.', 'hard-guard-security' );
-			}
-		} else {
-			$context['notes'][] = __( 'WordPress core filename allowlist support was unavailable.', 'hard-guard-security' );
-		}
+		$context['notes'][] = __( 'Legacy checksum preparation was skipped by the local incremental scanner engine.', 'hard-guard-security' );
 		self::update_scan(
 			(int) $scan->id,
 			array(
 				'stage'        => 'discover',
 				'context'      => wp_json_encode( $context ),
-				'current_file' => __( 'Indexing WordPress directories…', 'hard-guard-security' ),
+				'current_file' => __( 'Indexing WordPress files locally…', 'hard-guard-security' ),
 			)
 		);
 	}
@@ -730,36 +712,76 @@ final class WPGUARD_Scanner {
 	private static function discover_batch( $scan ): void {
 		global $wpdb;
 		$context = self::decode_context( $scan );
-		$queue   = isset( $context['dir_queue'] ) && is_array( $context['dir_queue'] ) ? $context['dir_queue'] : array();
+		$queue   = isset( $context['dir_queue'] ) && is_array( $context['dir_queue'] ) ? array_values( $context['dir_queue'] ) : array();
 		$root    = (string) ( $context['root'] ?? self::normalise( WPGUARD_Filesystem::wordpress_root_dir() ) );
-		$processed_dirs = 0;
+		$context['directories_processed'] = max( 0, (int) ( $context['directories_processed'] ?? 0 ) );
+		$entries_processed = 0;
 		$current = '';
-		while ( ! empty( $queue ) && $processed_dirs < self::DISCOVERY_DIRS_BATCH ) {
-			$directory = array_shift( $queue );
-			$directory = self::normalise( (string) $directory );
-			$current   = self::relative_path( $directory );
-			++$processed_dirs;
-			++$context['directories_processed'];
+
+		while ( ! empty( $queue ) && $entries_processed < self::DISCOVERY_ENTRIES_BATCH ) {
+			$queue_item = array_shift( $queue );
+			++$entries_processed;
+			if ( is_array( $queue_item ) ) {
+				$directory = self::normalise( (string) ( $queue_item['path'] ?? '' ) );
+				$offset    = max( 0, (int) ( $queue_item['offset'] ?? 0 ) );
+			} else {
+				// Backward compatibility with scan state created by earlier releases.
+				$directory = self::normalise( (string) $queue_item );
+				$offset    = 0;
+			}
+
+			$current = self::relative_path( $directory );
 			if ( ! self::path_inside_root( $directory ) || ! is_dir( $directory ) || is_link( $directory ) || self::skip_directory( $directory, (string) $scan->scan_type ) ) {
+				++$context['directories_processed'];
 				continue;
 			}
+
 			$items = @scandir( $directory ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			if ( ! is_array( $items ) ) {
+				++$context['directories_processed'];
 				continue;
 			}
-			foreach ( $items as $name ) {
-				if ( '.' === $name || '..' === $name ) {
-					continue;
-				}
+
+			$items = array_values( array_diff( $items, array( '.', '..' ) ) );
+			$total_items = count( $items );
+			if ( $offset >= $total_items ) {
+				++$context['directories_processed'];
+				continue;
+			}
+
+			$remaining = self::DISCOVERY_ENTRIES_BATCH - $entries_processed;
+			$end = min( $total_items, $offset + $remaining );
+			$file_rows = array();
+
+			for ( $index = $offset; $index < $end; ++$index ) {
+				$name = (string) $items[ $index ];
+				++$entries_processed;
 				$absolute = self::normalise( $directory . '/' . $name );
 				if ( is_link( $absolute ) ) {
-					// Symlinks are skipped for safety but are not malware findings.
 					continue;
 				}
+
 				if ( is_dir( $absolute ) ) {
-					$queue[] = $absolute;
+					$relative_directory = self::relative_path( $absolute );
+					$directory_rules = self::deduplicate_rules( self::sc_persistence_directory_rules( strtolower( $relative_directory ) ) );
+					if ( ! empty( $directory_rules ) ) {
+						$directory_mtime = @filemtime( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+						self::add_finding(
+							(int) $scan->id,
+							self::aggregate_score( $directory_rules ),
+							$relative_directory,
+							'',
+							0,
+							false === $directory_mtime ? 0 : (int) $directory_mtime,
+							$directory_rules,
+							'',
+							'not_used'
+						);
+					}
+					$queue[] = array( 'path' => $absolute, 'offset' => 0 );
 					continue;
 				}
+
 				if ( ! is_file( $absolute ) ) {
 					continue;
 				}
@@ -769,24 +791,40 @@ final class WPGUARD_Scanner {
 				if ( ! self::should_queue_actual( $relative, (string) $scan->scan_type, false === $size ? 0 : (int) $size, false === $mtime ? 0 : (int) $mtime, $context ) ) {
 					continue;
 				}
-				$scope  = self::scope_for_actual( $relative, $context );
-				$source = self::source_for_actual( $relative, $context );
-				self::enqueue_file( (int) $scan->id, $relative, '', $source, $scope );
+				$file_rows[] = array(
+					'relative_path' => $relative,
+					'source'        => self::source_for_actual( $relative, $context ),
+					'scope'         => self::scope_for_actual( $relative, $context ),
+				);
 			}
-			$count = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE scan_id = %d', self::scan_files_table(), (int) $scan->id ) );
-			if ( $count >= self::MAX_FILES ) {
-				$context['truncated'] = true;
-				$queue = array();
-				break;
+
+			self::enqueue_actual_files_batch( (int) $scan->id, $file_rows );
+
+			if ( $end < $total_items ) {
+				// Continue the same large directory on the next request. Keeping it at
+				// the front prevents one huge folder from turning a single AJAX call
+				// into an unbounded operation.
+				array_unshift( $queue, array( 'path' => $directory, 'offset' => $end ) );
+			} else {
+				++$context['directories_processed'];
 			}
 		}
+
 		$context['dir_queue'] = array_values( $queue );
+		$count = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE scan_id = %d', self::scan_files_table(), (int) $scan->id ) );
+		if ( $count >= self::MAX_FILES ) {
+			$context['truncated'] = true;
+			$context['dir_queue'] = array();
+			$queue = array();
+		}
+
 		if ( empty( $queue ) ) {
 			$total = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE scan_id = %d', self::scan_files_table(), (int) $scan->id ) );
-			self::update_scan( (int) $scan->id, array( 'stage' => 'scan', 'total_files' => $total, 'context' => wp_json_encode( $context ), 'current_file' => __( 'File index completed', 'hard-guard-security' ) ) );
+			self::update_scan( (int) $scan->id, array( 'stage' => 'scan', 'total_files' => $total, 'context' => wp_json_encode( $context ), 'current_file' => __( 'Local file index completed', 'hard-guard-security' ) ) );
 			return;
 		}
-		self::update_scan( (int) $scan->id, array( 'context' => wp_json_encode( $context ), 'current_file' => $current ) );
+
+		self::update_scan( (int) $scan->id, array( 'context' => wp_json_encode( $context ), 'current_file' => '' !== $current ? $current : __( 'Indexing WordPress files locally…', 'hard-guard-security' ) ) );
 	}
 
 	/** @param object $scan */
@@ -854,6 +892,7 @@ final class WPGUARD_Scanner {
 		}
 
 		$relative_lower = strtolower( (string) $row->relative_path );
+		$rules = array_merge( $rules, self::sc_persistence_location_rules( $relative_lower ) );
 		if ( self::is_upload_path( $relative_lower ) && self::is_executable_path( $relative_lower ) ) {
 			$rules[] = array( 'code' => 'php_in_uploads', 'label' => __( 'Executable PHP-like file in the uploads directory.', 'hard-guard-security' ), 'score' => 95 );
 		}
@@ -897,6 +936,8 @@ final class WPGUARD_Scanner {
 		$first_offset = null;
 		$relative_lower = strtolower( $relative_path );
 		$is_php_code = self::is_code_extension( $relative_lower );
+
+		self::analyse_sc_persistence_content( $content, $relative_lower, $rules, $first_offset );
 
 		/*
 		 * Run executable-code signatures only for PHP-capable files. Searching
@@ -986,6 +1027,249 @@ final class WPGUARD_Scanner {
 	}
 
 	/**
+	 * File/path indicators for the SC self-healing WordPress malware family.
+	 * Published filenames are treated as strong IOCs, while generic patterns are
+	 * deliberately scored lower because the family can randomize names.
+	 *
+	 * @return array<int,array<string,mixed>>
+	 */
+	private static function sc_persistence_location_rules( string $relative_lower ): array {
+		$relative_lower = strtolower( self::clean_relative( $relative_lower ) );
+		$rules = array();
+
+		if ( in_array( $relative_lower, array( 'wp-content/mu-plugins/hyper-engine-kit.php', 'wp-content/plugins/hyper-engine-kit/hyper-engine-kit.php' ), true ) ) {
+			$rules[] = array(
+				'code'  => 'sc_observed_backdoor_plugin_path',
+				'label' => __( 'File matches a published SC backdoor plugin path (hyper-engine-kit).', 'hard-guard-security' ),
+				'score' => 120,
+			);
+		}
+		if ( 'wp-content/c1b12371.php' === $relative_lower ) {
+			$rules[] = array(
+				'code'  => 'sc_observed_shim_path',
+				'label' => __( 'File matches the published SC visible shim path observed by Sucuri.', 'hard-guard-security' ),
+				'score' => 100,
+			);
+		}
+
+		if ( preg_match( '#^wp-content/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower ) ) {
+			$rules[] = array(
+				'code'  => 'hidden_php_wp_content_root',
+				'label' => __( 'Hidden dot-prefixed PHP file found directly in wp-content; this location is used by the SC first-stage loader.', 'hard-guard-security' ),
+				'score' => 80,
+			);
+		}
+
+		/*
+		 * PHP files directly in wp-content are unusual, but WordPress and several
+		 * established caching/database integrations legitimately use named drop-ins
+		 * there. Keep those paths content-scanned while suppressing the location-only
+		 * warning. Unknown root-level PHP is review-worthy even when empty.
+		 */
+		if ( preg_match( '#^wp-content/[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower )
+			&& ! self::is_expected_wp_content_root_php( $relative_lower )
+			&& ! preg_match( '#^wp-content/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower )
+			&& 'wp-content/c1b12371.php' !== $relative_lower ) {
+			$rules[] = array(
+				'code'  => 'unexpected_php_wp_content_root',
+				'label' => __( 'Unexpected PHP-like file found directly in wp-content. This location is uncommon outside known WordPress drop-ins and should be reviewed.', 'hard-guard-security' ),
+				'score' => 55,
+			);
+		}
+
+		if ( preg_match( '#^wp-content/mu-plugins/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower ) ) {
+			$rules[] = array(
+				'code'  => 'hidden_php_mu_plugins',
+				'label' => __( 'Hidden dot-prefixed PHP-like file found in mu-plugins. Normal must-use plugins are PHP files, but hidden executable files there are unusual and should be reviewed.', 'hard-guard-security' ),
+				'score' => 80,
+			);
+		}
+
+		if ( preg_match( '#^wp-content/\.[^/]+/.+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower ) ) {
+			$rules[] = array(
+				'code'  => 'php_in_hidden_wp_content_directory',
+				'label' => __( 'Executable PHP-like file found inside a hidden dot-prefixed directory under wp-content.', 'hard-guard-security' ),
+				'score' => 95,
+			);
+		}
+
+		if ( preg_match( '#^wp-content/\.anything/.+#i', $relative_lower ) ) {
+			$rules[] = array(
+				'code'  => 'sc_anything_directory_content',
+				'label' => __( 'File is located inside the hidden wp-content/.anything directory observed on an SC-infected site.', 'hard-guard-security' ),
+				'score' => 95,
+			);
+		}
+
+		if ( preg_match( '#^wp-content/(?:uploads/.*|themes/[^/]+/.*|)?[a-f0-9]{10,64}\.zip$#i', $relative_lower ) ) {
+			$rules[] = array(
+				'code'  => 'random_hex_restore_zip',
+				'label' => __( 'Random hex-named ZIP restore bundle found in an SC persistence location.', 'hard-guard-security' ),
+				'score' => 60,
+			);
+		}
+
+		return $rules;
+	}
+
+	/**
+	 * Root-level PHP files that are legitimate WordPress drop-ins or common
+	 * integration configuration files. This is only a location-heuristic
+	 * allowlist: file contents are still scanned normally.
+	 */
+	private static function is_expected_wp_content_root_php( string $relative_lower ): bool {
+		$relative_lower = strtolower( self::clean_relative( $relative_lower ) );
+		return in_array(
+			$relative_lower,
+			array(
+				'wp-content/index.php',
+				'wp-content/advanced-cache.php',
+				'wp-content/db.php',
+				'wp-content/db-error.php',
+				'wp-content/install.php',
+				'wp-content/maintenance.php',
+				'wp-content/object-cache.php',
+				'wp-content/php-error.php',
+				'wp-content/fatal-error-handler.php',
+				'wp-content/sunrise.php',
+				'wp-content/wp-cache-config.php',
+			),
+			true
+		);
+	}
+
+	/**
+	 * Hidden-directory indicators associated with SC persistence. A hidden
+	 * directory directly under wp-content is unusual enough to review, while
+	 * the exact .anything path is treated as a stronger site-observed IOC.
+	 *
+	 * @return array<int,array<string,mixed>>
+	 */
+	private static function sc_persistence_directory_rules( string $relative_lower ): array {
+		$relative_lower = strtolower( rtrim( self::clean_relative( $relative_lower ), '/' ) );
+		$rules = array();
+
+		if ( 1 === preg_match( '#^wp-content/\.[^/]+$#i', $relative_lower ) ) {
+			$rules[] = array(
+				'code'  => 'hidden_wp_content_directory',
+				'label' => __( 'Hidden dot-prefixed directory found directly under wp-content; review it for concealed loaders or restore material.', 'hard-guard-security' ),
+				'score' => 55,
+			);
+		}
+
+		if ( 'wp-content/.anything' === $relative_lower ) {
+			$rules[] = array(
+				'code'  => 'sc_observed_anything_directory',
+				'label' => __( 'Hidden wp-content/.anything directory matches an SC infection indicator observed on this site family.', 'hard-guard-security' ),
+				'score' => 95,
+			);
+		}
+
+		return $rules;
+	}
+
+	/**
+	 * Content indicators that remain useful even when the malware randomizes its
+	 * filenames or removes the older SC begin/end comments.
+	 *
+	 * @param array<int,array<string,mixed>> $rules
+	 */
+	private static function analyse_sc_persistence_content( string $content, string $relative_lower, array &$rules, ?int &$first_offset ): void {
+		$sc_marker = 'SC_' . 'AUTO_PREPEND';
+		if ( false !== stripos( $content, $sc_marker ) ) {
+			$rules[] = array(
+				'code'  => 'sc_autoprepend_marker',
+				'label' => __( 'File contains the SC auto-prepend guard marker associated with the SC persistence loader.', 'hard-guard-security' ),
+				'score' => 120,
+			);
+			$first_offset = self::earlier_offset( $first_offset, (int) stripos( $content, $sc_marker ) );
+		}
+
+		if ( preg_match( '/(?:BEGIN|END)[^\r\n]{0,60}\bSC_[A-Z0-9_]{2,}/i', $content, $marker, PREG_OFFSET_CAPTURE ) ) {
+			$rules[] = array(
+				'code'  => 'sc_bounded_marker',
+				'label' => __( 'File contains an SC_-style begin/end marker associated with the published self-healing backdoor.', 'hard-guard-security' ),
+				'score' => 110,
+			);
+			$first_offset = self::earlier_offset( $first_offset, (int) $marker[0][1] );
+		}
+
+		$basename = strtolower( basename( $relative_lower ) );
+		if ( in_array( $basename, array( '.user.ini', 'php.ini', '.htaccess' ), true ) ) {
+			if ( preg_match( '~^\s*(?:php_value\s+)?auto_prepend_file\s*(?:=|\s)\s*["\']?[^"\'\r\n]*[\\\\/]\.[^\\\\/\r\n]+\.php\b~im', $content, $prepend, PREG_OFFSET_CAPTURE ) ) {
+				$rules[] = array(
+					'code'  => 'sc_hidden_auto_prepend',
+					'label' => __( 'PHP auto_prepend_file points to a hidden dot-prefixed PHP loader, matching the SC bootstrap persistence pattern.', 'hard-guard-security' ),
+					'score' => 120,
+				);
+				$first_offset = self::earlier_offset( $first_offset, (int) $prepend[0][1] );
+			} elseif ( preg_match( '/^\s*(?:php_value\s+)?auto_prepend_file\s*(?:=|\s)\s*[^\r\n]+/im', $content, $prepend, PREG_OFFSET_CAPTURE ) ) {
+				$rules[] = array(
+					'code'  => 'php_auto_prepend_config',
+					'label' => __( 'Server configuration enables PHP auto_prepend_file. Verify that the prepended file is expected and trusted.', 'hard-guard-security' ),
+					'score' => 70,
+				);
+				$first_offset = self::earlier_offset( $first_offset, (int) $prepend[0][1] );
+			}
+		}
+
+		$is_rebuild_location = in_array( $relative_lower, array( 'wp-content/db.php', 'wp-content/advanced-cache.php' ), true )
+			|| 1 === preg_match( '#^wp-content/themes/[^/]+/functions\.php$#i', $relative_lower );
+		if ( $is_rebuild_location && preg_match( '/H4sI[A-Za-z0-9+\/=\r\n]{512,}/', $content, $gzip_match, PREG_OFFSET_CAPTURE ) ) {
+			$encoded = preg_replace( '/\s+/', '', (string) $gzip_match[0][0] );
+			if ( is_string( $encoded ) && strlen( $encoded ) <= 4 * 131072 ) {
+				$compressed = base64_decode( $encoded, true );
+				if ( is_string( $compressed ) && "\x1f\x8b" === substr( $compressed, 0, 2 ) && function_exists( 'gzdecode' ) ) {
+					$decoded = @gzdecode( $compressed, 131072 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Malformed attacker-controlled compressed data must not emit scanner warnings.
+					if ( is_string( $decoded ) && ( false !== stripos( $decoded, '<?php' ) || preg_match( '/<\?(?:=)?/', $decoded ) ) ) {
+						$rules[] = array(
+							'code'  => 'sc_embedded_gzip_php_payload',
+							'label' => __( 'A WordPress drop-in or theme functions.php contains a gzip+Base64 blob that decompresses to PHP code, matching SC restore payload storage.', 'hard-guard-security' ),
+							'score' => 120,
+						);
+						$first_offset = self::earlier_offset( $first_offset, (int) $gzip_match[0][1] );
+					}
+				}
+			}
+		}
+		if ( $is_rebuild_location
+			&& preg_match( '/\b(?:base64_decode|gzdecode|gzinflate|gzuncompress)\s*\(/i', $content, $decode_match, PREG_OFFSET_CAPTURE )
+			&& preg_match( '/\b(?:file_put_contents|fopen|rename|copy)\s*\(/i', $content )
+			&& preg_match( '~(?:mu-plugins|plugins[\\\\/]|WPMU_PLUGIN_DIR|WP_PLUGIN_DIR)~i', $content ) ) {
+			$rules[] = array(
+				'code'  => 'sc_dropin_theme_rebuilder',
+				'label' => __( 'A WordPress drop-in or theme functions.php decodes/compresses data and writes plugin files, matching the SC self-rebuild technique.', 'hard-guard-security' ),
+				'score' => 115,
+			);
+			$first_offset = self::earlier_offset( $first_offset, (int) $decode_match[0][1] );
+		}
+
+		if ( preg_match( '#^wp-content/[^/]+\.php$#i', $relative_lower )
+			&& preg_match( '~\b(?:include|include_once|require|require_once)\b\s*\(?[^;]{0,500}(?:__DIR__|dirname\s*\(\s*__FILE__\s*\))[^;]{0,500}["\'][\\/]\.[^"\']+\.php~is', $content, $shim_match, PREG_OFFSET_CAPTURE ) ) {
+			$rules[] = array(
+				'code'  => 'sc_visible_hidden_loader_shim',
+				'label' => __( 'A PHP file directly in wp-content includes a hidden dot-prefixed sibling, matching the SC visible-shim loader pattern.', 'hard-guard-security' ),
+				'score' => 100,
+			);
+			$first_offset = self::earlier_offset( $first_offset, (int) $shim_match[0][1] );
+		}
+
+		if ( preg_match( '/\b(?:shm_attach|shm_put_var|shmop_open|shmop_write)\s*\(/i', $content, $shm_match, PREG_OFFSET_CAPTURE ) ) {
+			$score = preg_match( '/(?:<\?php|base64_decode|gzdecode|gzinflate|file_put_contents|mu-plugins)/i', $content ) ? 100 : 80;
+			$rules[] = array(
+				'code'  => 'system_v_shared_memory_php',
+				'label' => __( 'PHP code uses System V/shared-memory APIs in a pattern that can support in-memory malware persistence.', 'hard-guard-security' ),
+				'score' => $score,
+			);
+			$first_offset = self::earlier_offset( $first_offset, (int) $shm_match[0][1] );
+		}
+	}
+
+	private static function earlier_offset( ?int $current, int $candidate ): int {
+		return null === $current ? max( 0, $candidate ) : min( $current, max( 0, $candidate ) );
+	}
+
+	/**
 	 * Return the byte offset of a real PHP include/require expression that
 	 * directly contains request-controlled data, or false when none exists.
 	 *
@@ -1068,7 +1352,21 @@ final class WPGUARD_Scanner {
 	/** @param array<int,array<string,mixed>> $rules */
 	private static function aggregate_score( array $rules ): int {
 		$scores = array();
-		$location_only_codes = array( 'unexpected_executable_core_file', 'php_in_uploads', 'double_extension' );
+		$location_only_codes = array(
+			'unexpected_executable_core_file',
+			'php_in_uploads',
+			'double_extension',
+			'sc_observed_backdoor_plugin_path',
+			'sc_observed_shim_path',
+			'hidden_php_wp_content_root',
+			'unexpected_php_wp_content_root',
+			'hidden_php_mu_plugins',
+			'php_in_hidden_wp_content_directory',
+			'sc_anything_directory_content',
+			'hidden_wp_content_directory',
+			'sc_observed_anything_directory',
+			'random_hex_restore_zip',
+		);
 		$has_non_location_rule = false;
 		foreach ( $rules as $rule ) {
 			$scores[] = max( 0, (int) ( $rule['score'] ?? 0 ) );
@@ -1152,6 +1450,42 @@ final class WPGUARD_Scanner {
 				return __( 'Request-controlled data appears to be evaluated as PHP code.', 'hard-guard-security' );
 			case 'php_hidden_in_static_file':
 				return __( 'PHP code marker found inside a static or media file.', 'hard-guard-security' );
+			case 'sc_observed_backdoor_plugin_path':
+				return __( 'File matches a published SC backdoor plugin path (hyper-engine-kit).', 'hard-guard-security' );
+			case 'sc_observed_shim_path':
+				return __( 'File matches the published SC visible shim path observed by Sucuri.', 'hard-guard-security' );
+			case 'hidden_php_wp_content_root':
+				return __( 'Hidden dot-prefixed PHP file found directly in wp-content; this location is used by the SC first-stage loader.', 'hard-guard-security' );
+			case 'unexpected_php_wp_content_root':
+				return __( 'Unexpected PHP-like file found directly in wp-content. This location is uncommon outside known WordPress drop-ins and should be reviewed.', 'hard-guard-security' );
+			case 'hidden_php_mu_plugins':
+				return __( 'Hidden dot-prefixed PHP-like file found in mu-plugins. Normal must-use plugins are PHP files, but hidden executable files there are unusual and should be reviewed.', 'hard-guard-security' );
+			case 'php_in_hidden_wp_content_directory':
+				return __( 'Executable PHP-like file found inside a hidden dot-prefixed directory under wp-content.', 'hard-guard-security' );
+			case 'sc_anything_directory_content':
+				return __( 'File is located inside the hidden wp-content/.anything directory observed on an SC-infected site.', 'hard-guard-security' );
+			case 'hidden_wp_content_directory':
+				return __( 'Hidden dot-prefixed directory found directly under wp-content; review it for concealed loaders or restore material.', 'hard-guard-security' );
+			case 'sc_observed_anything_directory':
+				return __( 'Hidden wp-content/.anything directory matches an SC infection indicator observed on this site family.', 'hard-guard-security' );
+			case 'random_hex_restore_zip':
+				return __( 'Random hex-named ZIP restore bundle found in an SC persistence location.', 'hard-guard-security' );
+			case 'sc_autoprepend_marker':
+				return __( 'File contains the SC auto-prepend guard marker associated with the SC persistence loader.', 'hard-guard-security' );
+			case 'sc_bounded_marker':
+				return __( 'File contains an SC_-style begin/end marker associated with the published self-healing backdoor.', 'hard-guard-security' );
+			case 'sc_hidden_auto_prepend':
+				return __( 'PHP auto_prepend_file points to a hidden dot-prefixed PHP loader, matching the SC bootstrap persistence pattern.', 'hard-guard-security' );
+			case 'php_auto_prepend_config':
+				return __( 'Server configuration enables PHP auto_prepend_file. Verify that the prepended file is expected and trusted.', 'hard-guard-security' );
+			case 'sc_dropin_theme_rebuilder':
+				return __( 'A WordPress drop-in or theme functions.php decodes/compresses data and writes plugin files, matching the SC self-rebuild technique.', 'hard-guard-security' );
+			case 'sc_embedded_gzip_php_payload':
+				return __( 'A WordPress drop-in or theme functions.php contains a gzip+Base64 blob that decompresses to PHP code, matching SC restore payload storage.', 'hard-guard-security' );
+			case 'sc_visible_hidden_loader_shim':
+				return __( 'A PHP file directly in wp-content includes a hidden dot-prefixed sibling, matching the SC visible-shim loader pattern.', 'hard-guard-security' );
+			case 'system_v_shared_memory_php':
+				return __( 'PHP code uses System V/shared-memory APIs in a pattern that can support in-memory malware persistence.', 'hard-guard-security' );
 			case 'htaccess_php_media_handler':
 				return __( '.htaccess enables PHP/CGI execution for a static or media file extension.', 'hard-guard-security' );
 			case 'htaccess_auto_prepend_append':
@@ -1212,6 +1546,24 @@ final class WPGUARD_Scanner {
 			'request_callback_execution',
 			'request_code_evaluation',
 			'php_hidden_in_static_file',
+			'sc_observed_backdoor_plugin_path',
+			'sc_observed_shim_path',
+			'hidden_php_wp_content_root',
+			'unexpected_php_wp_content_root',
+			'hidden_php_mu_plugins',
+			'php_in_hidden_wp_content_directory',
+			'sc_anything_directory_content',
+			'hidden_wp_content_directory',
+			'sc_observed_anything_directory',
+			'random_hex_restore_zip',
+			'sc_autoprepend_marker',
+			'sc_bounded_marker',
+			'sc_hidden_auto_prepend',
+			'php_auto_prepend_config',
+			'sc_dropin_theme_rebuilder',
+			'sc_embedded_gzip_php_payload',
+			'sc_visible_hidden_loader_shim',
+			'system_v_shared_memory_php',
 			'htaccess_php_media_handler',
 			'htaccess_auto_prepend_append',
 			'htaccess_php_handler_risky_dir',
@@ -1236,6 +1588,24 @@ final class WPGUARD_Scanner {
 			'Request data appears to select a callback executed through call_user_func().',
 			'Request-controlled data appears to be evaluated as PHP code.',
 			'PHP code marker found inside a static or media file.',
+			'File matches a published SC backdoor plugin path (hyper-engine-kit).',
+			'File matches the published SC visible shim path observed by Sucuri.',
+			'Hidden dot-prefixed PHP file found directly in wp-content; this location is used by the SC first-stage loader.',
+			'Unexpected PHP-like file found directly in wp-content. This location is uncommon outside known WordPress drop-ins and should be reviewed.',
+			'Hidden dot-prefixed PHP-like file found in mu-plugins. Normal must-use plugins are PHP files, but hidden executable files there are unusual and should be reviewed.',
+			'Executable PHP-like file found inside a hidden dot-prefixed directory under wp-content.',
+			'File is located inside the hidden wp-content/.anything directory observed on an SC-infected site.',
+			'Hidden dot-prefixed directory found directly under wp-content; review it for concealed loaders or restore material.',
+			'Hidden wp-content/.anything directory matches an SC infection indicator observed on this site family.',
+			'Random hex-named ZIP restore bundle found in an SC persistence location.',
+			'File contains the SC auto-prepend guard marker associated with the SC persistence loader.',
+			'File contains an SC_-style begin/end marker associated with the published self-healing backdoor.',
+			'PHP auto_prepend_file points to a hidden dot-prefixed PHP loader, matching the SC bootstrap persistence pattern.',
+			'Server configuration enables PHP auto_prepend_file. Verify that the prepended file is expected and trusted.',
+			'A WordPress drop-in or theme functions.php decodes/compresses data and writes plugin files, matching the SC self-rebuild technique.',
+			'A WordPress drop-in or theme functions.php contains a gzip+Base64 blob that decompresses to PHP code, matching SC restore payload storage.',
+			'A PHP file directly in wp-content includes a hidden dot-prefixed sibling, matching the SC visible-shim loader pattern.',
+			'PHP code uses System V/shared-memory APIs in a pattern that can support in-memory malware persistence.',
 			'.htaccess enables PHP/CGI execution for a static or media file extension.',
 			'.htaccess configures PHP auto_prepend_file or auto_append_file.',
 			'.htaccess assigns a PHP/CGI handler to executable PHP-like extensions inside an uploads, cache, or temporary directory.',
@@ -1451,6 +1821,91 @@ final class WPGUARD_Scanner {
 		$wpdb->update( self::scans_table(), $values, array( 'id' => $scan_id ) );
 	}
 
+	/**
+	 * Insert the WordPress core filename allowlist with a small number of SQL
+	 * queries. scan_id + path_hash is unique, so INSERT IGNORE safely handles
+	 * duplicates without an existence SELECT for every core file.
+	 *
+	 * @param array<string,string> $checksums
+	 */
+	private static function enqueue_core_allowlist_batch( int $scan_id, array $checksums, string $source ): void {
+		global $wpdb;
+		$table = self::scan_files_table();
+		$rows = array();
+
+		foreach ( $checksums as $relative_path => $expected_hash ) {
+			$relative_path = self::clean_relative( (string) $relative_path );
+			if ( '' === $relative_path || ! self::safe_relative( $relative_path ) ) {
+				continue;
+			}
+			$rows[] = array(
+				$scan_id,
+				hash( 'sha256', $relative_path ),
+				$relative_path,
+				strtolower( (string) $expected_hash ),
+				$source,
+				'core',
+				'pending',
+				'',
+			);
+		}
+
+		foreach ( array_chunk( $rows, 150 ) as $chunk ) {
+			$placeholders = array();
+			$args = array( $table );
+			foreach ( $chunk as $row ) {
+				$placeholders[] = '(%d,%s,%s,%s,%s,%s,%s,%s)';
+				array_push( $args, ...$row );
+			}
+			$sql = 'INSERT IGNORE INTO %i (scan_id,path_hash,relative_path,expected_hash,checksum_source,scope,status,actual_hash) VALUES ' . implode( ',', $placeholders );
+			$wpdb->query( $wpdb->prepare( $sql, $args ) );
+		}
+	}
+
+	/**
+	 * Queue locally discovered files using bounded bulk INSERTs. This keeps the
+	 * discovery request fast on shared hosting and avoids a SELECT + INSERT pair
+	 * for every PHP file. The unique scan_path key safely deduplicates rows.
+	 *
+	 * @param array<int,array{relative_path:string,source:string,scope:string}> $files
+	 */
+	private static function enqueue_actual_files_batch( int $scan_id, array $files ): void {
+		global $wpdb;
+		if ( empty( $files ) ) {
+			return;
+		}
+
+		$table = self::scan_files_table();
+		$rows = array();
+		foreach ( $files as $file ) {
+			$relative_path = self::clean_relative( (string) ( $file['relative_path'] ?? '' ) );
+			if ( '' === $relative_path || ! self::safe_relative( $relative_path ) ) {
+				continue;
+			}
+			$rows[] = array(
+				$scan_id,
+				hash( 'sha256', $relative_path ),
+				$relative_path,
+				'',
+				(string) ( $file['source'] ?? '' ),
+				(string) ( $file['scope'] ?? 'site' ),
+				'pending',
+				'',
+			);
+		}
+
+		foreach ( array_chunk( $rows, 120 ) as $chunk ) {
+			$placeholders = array();
+			$args = array( $table );
+			foreach ( $chunk as $row ) {
+				$placeholders[] = '(%d,%s,%s,%s,%s,%s,%s,%s)';
+				array_push( $args, ...$row );
+			}
+			$sql = 'INSERT IGNORE INTO %i (scan_id,path_hash,relative_path,expected_hash,checksum_source,scope,status,actual_hash) VALUES ' . implode( ',', $placeholders );
+			$wpdb->query( $wpdb->prepare( $sql, $args ) );
+		}
+	}
+
 	private static function enqueue_file( int $scan_id, string $relative_path, string $expected_hash, string $source, string $scope ): void {
 		global $wpdb;
 		$relative_path = self::clean_relative( $relative_path );
@@ -1499,6 +1954,9 @@ final class WPGUARD_Scanner {
 			return false;
 		}
 		$max_bytes = max( MB_IN_BYTES, (int) ( $context['max_bytes'] ?? 5 * MB_IN_BYTES ) );
+		if ( self::is_sc_persistence_candidate_path( $relative ) ) {
+			return $size <= $max_bytes;
+		}
 		if ( self::is_htaccess_path( $relative ) && WPGUARD_Settings::get( 'suspicious_htaccess_scanner' ) ) {
 			return $size <= 65536;
 		}
@@ -1520,11 +1978,35 @@ final class WPGUARD_Scanner {
 		return false;
 	}
 
+	private static function is_sc_persistence_candidate_path( string $relative ): bool {
+		$relative = strtolower( self::clean_relative( $relative ) );
+		$basename = strtolower( basename( $relative ) );
+		if ( in_array( $basename, array( '.user.ini', 'php.ini', '.htaccess' ), true ) ) {
+			return true;
+		}
+		if ( in_array( $relative, array( 'wp-content/c1b12371.php', 'wp-content/db.php', 'wp-content/advanced-cache.php', 'wp-content/mu-plugins/hyper-engine-kit.php', 'wp-content/plugins/hyper-engine-kit/hyper-engine-kit.php' ), true ) ) {
+			return true;
+		}
+		if ( preg_match( '#^wp-content/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative ) ) {
+			return true;
+		}
+		if ( preg_match( '#^wp-content/[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative ) && ! self::is_expected_wp_content_root_php( $relative ) ) {
+			return true;
+		}
+		if ( preg_match( '#^wp-content/mu-plugins/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative ) ) {
+			return true;
+		}
+		if ( preg_match( '#^wp-content/(?:uploads/.*|themes/[^/]+/.*|)?[a-f0-9]{10,64}\.zip$#i', $relative ) ) {
+			return true;
+		}
+		return 1 === preg_match( '#^wp-content/themes/[^/]+/functions\.php$#i', $relative );
+	}
+
 	/** @param array<string,mixed> $context */
 	private static function scope_for_actual( string $relative, array $context ): string {
 		$relative = self::clean_relative( $relative );
 		if ( self::is_core_directory_path( strtolower( $relative ) ) ) {
-			return 'core_extra';
+			return 'core_local';
 		}
 		return self::is_upload_path( strtolower( $relative ) ) ? 'uploads' : 'site';
 	}
@@ -1680,10 +2162,10 @@ final class WPGUARD_Scanner {
 
 	private static function stage_label( string $stage ): string {
 		$labels = array(
-			'core_allowlist'   => __( 'Preparing trusted WordPress core file list', 'hard-guard-security' ),
-			'core_checksums'   => __( 'Preparing trusted WordPress core file list', 'hard-guard-security' ),
+			'core_allowlist'   => __( 'Migrating legacy scanner state', 'hard-guard-security' ),
+			'core_checksums'   => __( 'Migrating legacy scanner state', 'hard-guard-security' ),
 			'plugin_checksums' => __( 'Updating legacy scan state', 'hard-guard-security' ),
-			'discover'         => __( 'Indexing files', 'hard-guard-security' ),
+			'discover'         => __( 'Indexing WordPress files locally', 'hard-guard-security' ),
 			'scan'             => __( 'Scanning file contents', 'hard-guard-security' ),
 			'database'         => __( 'Scanning database content', 'hard-guard-security' ),
 			'vulnerabilities'  => __( 'Checking vulnerabilities and installed versions', 'hard-guard-security' ),

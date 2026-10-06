@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.5
+Stable tag: 1.18.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -202,6 +202,13 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.6 =
+* File Permissions Scan now records every checked item, including Good results, instead of listing only selected healthy paths and problem findings.
+* Permission results are ordered by severity: Critical first, then Warning, then Good; paths within the same severity are sorted naturally.
+* Raised the dedicated File Permissions safety scan ceiling from 30,000 to 100,000 checked items while keeping the stricter malware/integrity result limits unchanged.
+* Added pagination to the File Permissions report (200 rows per page) so large complete reports do not overload the WordPress admin screen.
+* Replaced the generic file/result truncation notice for File Permissions with a precise message that appears only if the dedicated 100,000-item scan ceiling is reached.
+
 = 1.18.5 =
 * Added a read-only Admin username check under Settings > Data hiding. It detects an administrator account using the common default login `admin` and recommends a unique username without changing the account automatically.
 * Improved compatibility with third-party plugins that return `null` or another non-string value through the WordPress `admin_footer_text` filter. Hard Guard Security now normalizes such values before rendering its own footer, preventing a PHP TypeError.

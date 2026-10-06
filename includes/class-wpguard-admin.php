@@ -979,7 +979,7 @@ final class WPGUARD_Admin {
 			</div>
 			<div class="wpguard-panel">
 				<h2><?php esc_html_e( 'File Permissions Scan', 'hard-guard-security' ); ?></h2>
-				<p><?php esc_html_e( 'Reviews important WordPress paths and recursively checks core, plugin and theme directories for world-writable, group-writable, executable or unusually exposed permissions.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'Reviews important WordPress paths and recursively checks core, plugin and theme directories for world-writable, group-writable, executable or unusually exposed permissions. The report lists every checked item and orders results Critical, Warning, then Good.', 'hard-guard-security' ); ?></p>
 				<p class="description"><?php esc_html_e( 'The scan is read-only and never changes permissions. Correct values depend on server ownership and hosting configuration, so review warnings with your hosting provider before using chmod.', 'hard-guard-security' ); ?></p>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 					<input type="hidden" name="action" value="wpguard_run_permissions_scan">
@@ -2066,11 +2066,79 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 				<div class="wpguard-card"><strong><?php echo esc_html( (string) ( $result['good_count'] ?? 0 ) ); ?></strong><span><?php esc_html_e( 'no broad-write issue', 'hard-guard-security' ); ?></span></div>
 			</div>
 			<?php $this->render_scan_errors( $result ); ?>
-			<?php $this->render_file_findings( is_array( $result['findings'] ?? null ) ? $result['findings'] : array(), __( 'No permission findings were recorded.', 'hard-guard-security' ) ); ?>
-			<?php if ( ! empty( $result['truncated'] ) ) : ?><p class="notice notice-warning inline"><strong><?php esc_html_e( 'The report was truncated because the safety file/result limit was reached.', 'hard-guard-security' ); ?></strong></p><?php endif; ?>
+			<?php $this->render_permissions_findings( is_array( $result['findings'] ?? null ) ? $result['findings'] : array() ); ?>
+			<?php if ( ! empty( $result['truncated'] ) ) : ?>
+				<p class="notice notice-warning inline"><strong><?php echo esc_html( sprintf( __( 'The permissions scan reached its safety limit of %s checked items. Results up to that point are complete and sorted by severity.', 'hard-guard-security' ), number_format_i18n( (int) ( $result['item_limit'] ?? 100000 ) ) ) ); ?></strong></p>
+			<?php endif; ?>
 			<p class="description"><?php esc_html_e( 'Typical starting points are 755 for directories and 644 for files, while wp-config.php is often restricted further. Shared hosting, PHP-FPM and deployment ownership models differ; do not apply recursive chmod commands without confirming the correct owner and group.', 'hard-guard-security' ); ?></p>
 		</div>
 		<?php
+	}
+
+
+	private function render_permissions_findings( array $findings ): void {
+		if ( empty( $findings ) ) {
+			echo '<p><strong>✅ ' . esc_html__( 'No permission findings were recorded.', 'hard-guard-security' ) . '</strong></p>';
+			return;
+		}
+
+		$severity_order = array( 'critical' => 0, 'warning' => 1, 'good' => 2 );
+		usort(
+			$findings,
+			static function ( array $left, array $right ) use ( $severity_order ): int {
+				$left_status  = sanitize_key( (string) ( $left['status'] ?? 'warning' ) );
+				$right_status = sanitize_key( (string) ( $right['status'] ?? 'warning' ) );
+				$severity_cmp = ( $severity_order[ $left_status ] ?? 9 ) <=> ( $severity_order[ $right_status ] ?? 9 );
+				if ( 0 !== $severity_cmp ) {
+					return $severity_cmp;
+				}
+				return strnatcasecmp( (string) ( $left['file'] ?? '' ), (string) ( $right['file'] ?? '' ) );
+			}
+		);
+
+		$per_page    = 200;
+		$total       = count( $findings );
+		$total_pages = max( 1, (int) ceil( $total / $per_page ) );
+		$current     = isset( $_GET['wpguard_permissions_page'] ) ? max( 1, absint( wp_unslash( $_GET['wpguard_permissions_page'] ) ) ) : 1; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only report pagination.
+		$current     = min( $current, $total_pages );
+		$offset      = ( $current - 1 ) * $per_page;
+		$page_rows   = array_slice( $findings, $offset, $per_page );
+		$first       = $offset + 1;
+		$last        = min( $offset + count( $page_rows ), $total );
+
+		echo '<p class="description"><strong>' . esc_html__( 'Order:', 'hard-guard-security' ) . '</strong> ' . esc_html__( 'Critical → Warning → Good.', 'hard-guard-security' ) . ' ';
+		echo esc_html( sprintf( __( 'Showing %1$s–%2$s of %3$s checked items.', 'hard-guard-security' ), number_format_i18n( $first ), number_format_i18n( $last ), number_format_i18n( $total ) ) ) . '</p>';
+
+		$this->render_file_findings( $page_rows, __( 'No permission findings were recorded.', 'hard-guard-security' ) );
+
+		if ( $total_pages <= 1 ) {
+			return;
+		}
+
+		$base_url = admin_url( 'admin.php?page=wpguard-tools' );
+		echo '<div class="tablenav"><div class="tablenav-pages">';
+		echo '<span class="displaying-num">' . esc_html( sprintf( _n( '%s item', '%s items', $total, 'hard-guard-security' ), number_format_i18n( $total ) ) ) . '</span>';
+
+		if ( $current > 1 ) {
+			$first_url = add_query_arg( 'wpguard_permissions_page', 1, $base_url ) . '#wpguard-file-permissions-results';
+			$prev_url  = add_query_arg( 'wpguard_permissions_page', $current - 1, $base_url ) . '#wpguard-file-permissions-results';
+			echo '<a class="first-page button" href="' . esc_url( $first_url ) . '"><span aria-hidden="true">«</span><span class="screen-reader-text">' . esc_html__( 'First page', 'hard-guard-security' ) . '</span></a> ';
+			echo '<a class="prev-page button" href="' . esc_url( $prev_url ) . '"><span aria-hidden="true">‹</span><span class="screen-reader-text">' . esc_html__( 'Previous page', 'hard-guard-security' ) . '</span></a> ';
+		} else {
+			echo '<span class="tablenav-pages-navspan button disabled" aria-hidden="true">«</span> <span class="tablenav-pages-navspan button disabled" aria-hidden="true">‹</span> ';
+		}
+
+		echo '<span class="paging-input">' . esc_html( (string) $current ) . ' / <span class="total-pages">' . esc_html( (string) $total_pages ) . '</span></span> ';
+
+		if ( $current < $total_pages ) {
+			$next_url = add_query_arg( 'wpguard_permissions_page', $current + 1, $base_url ) . '#wpguard-file-permissions-results';
+			$last_url = add_query_arg( 'wpguard_permissions_page', $total_pages, $base_url ) . '#wpguard-file-permissions-results';
+			echo '<a class="next-page button" href="' . esc_url( $next_url ) . '"><span aria-hidden="true">›</span><span class="screen-reader-text">' . esc_html__( 'Next page', 'hard-guard-security' ) . '</span></a> ';
+			echo '<a class="last-page button" href="' . esc_url( $last_url ) . '"><span aria-hidden="true">»</span><span class="screen-reader-text">' . esc_html__( 'Last page', 'hard-guard-security' ) . '</span></a>';
+		} else {
+			echo '<span class="tablenav-pages-navspan button disabled" aria-hidden="true">›</span> <span class="tablenav-pages-navspan button disabled" aria-hidden="true">»</span>';
+		}
+		echo '</div></div>';
 	}
 
 	private function render_scan_errors( array $result ): void {

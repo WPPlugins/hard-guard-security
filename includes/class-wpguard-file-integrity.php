@@ -7,8 +7,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  * On-demand WordPress core integrity and file-permission diagnostics.
  */
 final class WPGUARD_File_Integrity {
-	private const MAX_FINDINGS = 400;
-	private const MAX_FILES    = 30000;
+	private const MAX_FINDINGS            = 400;
+	private const MAX_FILES               = 30000;
+	private const MAX_PERMISSION_ITEMS    = 100000;
 
 	/** @return array<string,mixed> */
 	public static function scan_integrity(): array {
@@ -127,6 +128,7 @@ final class WPGUARD_File_Integrity {
 			'critical_count' => 0,
 			'warning_count'  => 0,
 			'good_count'     => 0,
+			'item_limit'     => self::MAX_PERMISSION_ITEMS,
 			'truncated'      => false,
 			'findings'       => array(),
 			'errors'         => array(),
@@ -165,7 +167,7 @@ final class WPGUARD_File_Integrity {
 
 		$seen = array();
 		foreach ( $paths as $path ) {
-			self::inspect_permission( (string) $path, $result, $seen, true );
+			self::inspect_permission( (string) $path, $result, $seen );
 		}
 
 		$recursive_roots = array_values(
@@ -185,6 +187,7 @@ final class WPGUARD_File_Integrity {
 			}
 		}
 
+		self::sort_permission_findings( $result );
 		return $result;
 	}
 
@@ -346,17 +349,17 @@ final class WPGUARD_File_Integrity {
 				RecursiveIteratorIterator::SELF_FIRST
 			);
 			foreach ( $iterator as $item ) {
-				if ( $result['checked_items'] >= self::MAX_FILES ) {
+				if ( $result['checked_items'] >= self::MAX_PERMISSION_ITEMS ) {
 					$result['truncated'] = true;
 					return;
 				}
 				/** @var SplFileInfo $item */
 				if ( $item->isLink() ) {
-					self::inspect_permission( $item->getPathname(), $result, $seen, false );
+					self::inspect_permission( $item->getPathname(), $result, $seen );
 					continue;
 				}
 				if ( $item->isDir() || $item->isFile() ) {
-					self::inspect_permission( $item->getPathname(), $result, $seen, false );
+					self::inspect_permission( $item->getPathname(), $result, $seen );
 				}
 			}
 		} catch ( UnexpectedValueException $e ) {
@@ -368,7 +371,7 @@ final class WPGUARD_File_Integrity {
 	/** @param array<string,mixed> $result
 	 *  @param array<string,bool>  $seen
 	 */
-	private static function inspect_permission( string $path, array &$result, array &$seen, bool $always_report ): void {
+	private static function inspect_permission( string $path, array &$result, array &$seen ): void {
 		$normal = wp_normalize_path( $path );
 		if ( isset( $seen[ $normal ] ) || ( ! file_exists( $path ) && ! is_link( $path ) ) ) {
 			return;
@@ -379,7 +382,7 @@ final class WPGUARD_File_Integrity {
 		$mode = @fileperms( $path );
 		if ( false === $mode ) {
 			++$result['warning_count'];
-			self::add_finding( $result, 'warning', 'Permissions unavailable', self::display_path( $path ), 'PHP could not read the permission bits for this path.', '' );
+			self::add_permission_finding( $result, 'warning', 'Permissions unavailable', self::display_path( $path ), 'PHP could not read the permission bits for this path.', '' );
 			return;
 		}
 
@@ -413,9 +416,37 @@ final class WPGUARD_File_Integrity {
 			++$result['good_count'];
 		}
 
-		if ( $always_report || 'good' !== $status ) {
-			self::add_finding( $result, $status, ucfirst( $type ), self::display_path( $path ), $message, sprintf( '%04o', $perms ) );
-		}
+		// File Permissions is a diagnostic report, so keep every checked item.
+		// The admin table is paginated to avoid rendering thousands of rows at once.
+		self::add_permission_finding( $result, $status, ucfirst( $type ), self::display_path( $path ), $message, sprintf( '%04o', $perms ) );
+	}
+
+	/** @param array<string,mixed> $result */
+	private static function add_permission_finding( array &$result, string $status, string $category, string $file, string $message, string $value = '' ): void {
+		$result['findings'][] = array(
+			'status'   => $status,
+			'category' => $category,
+			'file'     => $file,
+			'value'    => $value,
+			'message'  => $message,
+		);
+	}
+
+	/** @param array<string,mixed> $result */
+	private static function sort_permission_findings( array &$result ): void {
+		$severity_order = array( 'critical' => 0, 'warning' => 1, 'good' => 2 );
+		usort(
+			$result['findings'],
+			static function ( array $left, array $right ) use ( $severity_order ): int {
+				$left_status  = sanitize_key( (string) ( $left['status'] ?? 'warning' ) );
+				$right_status = sanitize_key( (string) ( $right['status'] ?? 'warning' ) );
+				$severity_cmp = ( $severity_order[ $left_status ] ?? 9 ) <=> ( $severity_order[ $right_status ] ?? 9 );
+				if ( 0 !== $severity_cmp ) {
+					return $severity_cmp;
+				}
+				return strnatcasecmp( (string) ( $left['file'] ?? '' ), (string) ( $right['file'] ?? '' ) );
+			}
+		);
 	}
 
 	/** @param array<string,mixed> $result

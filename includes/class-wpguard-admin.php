@@ -16,6 +16,7 @@ final class WPGUARD_Admin {
 		add_action( 'admin_enqueue_scripts', array( $this, 'assets' ) );
 		add_action( 'admin_post_wpguard_save_settings', array( $this, 'save_settings' ) );
 		add_action( 'admin_post_wpguard_test_geoip', array( $this, 'test_geoip' ) );
+		add_action( 'admin_post_wpguard_check_admin_username', array( $this, 'check_admin_username' ) );
 		add_action( 'admin_post_wpguard_save_tweaks', array( $this, 'save_tweaks' ) );
 		add_action( 'admin_post_wpguard_save_ssl', array( $this, 'save_ssl' ) );
 		add_action( 'admin_post_wpguard_ssl_scan_mixed', array( $this, 'scan_ssl_mixed' ) );
@@ -409,12 +410,22 @@ final class WPGUARD_Admin {
 					<?php if ( ! WPGUARD_Crypto::available() ) : ?><p class="notice notice-error inline"><?php esc_html_e( 'Neither Sodium nor OpenSSL is available. SMTP passwords and authenticator secrets cannot be stored securely.', 'hard-guard-security' ); ?></p><?php endif; ?>
 				</div>
 
-				<div class="wpguard-panel">
+				<div class="wpguard-panel" id="wpguard-data-hiding">
 					<h2><?php esc_html_e( 'Data hiding', 'hard-guard-security' ); ?></h2>
 					<?php $this->checkbox( 'hide_generator', __( 'Hide WordPress generator and discovery links', 'hard-guard-security' ), $s ); ?>
 					<?php $this->checkbox( 'disable_feeds', __( 'Disable public RSS and Atom feeds', 'hard-guard-security' ), $s ); ?>
 					<p class="description"><?php esc_html_e( 'Removes feed discovery links and returns a 404 response for public WordPress feeds. Enable only if the site does not use RSS readers, podcast feeds, or integrations that consume feeds.', 'hard-guard-security' ); ?></p>
 					<?php $this->checkbox( 'remove_asset_versions', __( 'Remove version query strings from public CSS and JavaScript URLs', 'hard-guard-security' ), $s ); ?>
+					<hr>
+					<h3><?php esc_html_e( 'Admin username check', 'hard-guard-security' ); ?></h3>
+					<p class="description"><?php esc_html_e( 'Checks whether an administrator account still uses the common default username “admin”. This check is read-only and does not change any user account.', 'hard-guard-security' ); ?></p>
+					<?php
+					$admin_username_check_url = wp_nonce_url(
+						admin_url( 'admin-post.php?action=wpguard_check_admin_username' ),
+						'wpguard_check_admin_username'
+					);
+					?>
+					<p><a class="button button-secondary" href="<?php echo esc_url( $admin_username_check_url ); ?>"><?php esc_html_e( 'Check admin username', 'hard-guard-security' ); ?></a></p>
 				</div>
 
 				<div class="wpguard-panel">
@@ -1217,6 +1228,7 @@ Plain:    port 25, encryption None (only when your provider requires it)', 'hard
 					<div><h3><?php esc_html_e( 'Hide WordPress generator and discovery links', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Removes selected public metadata such as the generator, RSD, and Windows Live Writer discovery links. This reduces information disclosure but does not conceal WordPress completely.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'Disable public RSS and Atom feeds', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Removes WordPress feed discovery links from the public page head and returns a 404 response for feed requests, including main, category, tag, author, search, post-comment, and other native feeds. Do not enable this if readers, podcast clients, or external integrations rely on feeds.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'Remove asset version query strings', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Removes the ver query argument from public CSS and JavaScript URLs. This is mainly cosmetic and can make cache invalidation less predictable after updates.', 'hard-guard-security' ); ?></p></div>
+					<div><h3><?php esc_html_e( 'Admin username check', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Performs a read-only check for an administrator account using the common default username “admin”. A unique username reduces one predictable input for automated login attempts, but it does not replace rate limiting, strong passwords, or two-factor authentication.', 'hard-guard-security' ); ?></p></div>
 				</div>
 				<p><a href="<?php echo esc_url( $links['wordpress_hardening'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'Official WordPress hardening guide ↗', 'hard-guard-security' ); ?></a></p>
 			</section>
@@ -1847,6 +1859,29 @@ SYMLINK = symbolic link in the WordPress root, wp-admin, or wp-includes; the sca
 		exit;
 	}
 
+	public function check_admin_username(): void {
+		$this->guard();
+		check_admin_referer( 'wpguard_check_admin_username' );
+
+		$admin_user = get_user_by( 'login', 'admin' );
+		$is_administrator = $admin_user instanceof WP_User && user_can( $admin_user, 'manage_options' );
+
+		if ( $is_administrator ) {
+			$this->set_notice(
+				'warning',
+				__( 'Default administrator username detected: “admin”. Using a predictable administrator username can make automated login attacks easier. Consider changing it to a unique username.', 'hard-guard-security' )
+			);
+		} else {
+			$this->set_notice(
+				'success',
+				__( 'No administrator account using the default username “admin” was detected.', 'hard-guard-security' )
+			);
+		}
+
+		wp_safe_redirect( admin_url( 'admin.php?page=wpguard-settings#wpguard-data-hiding' ) );
+		exit;
+	}
+
 	public function send_test_email(): void {
 		$this->guard_post( 'wpguard_send_test_email' );
 		$recipient = isset( $_POST['test_recipient'] ) ? sanitize_email( wp_unslash( $_POST['test_recipient'] ) ) : '';
@@ -2383,7 +2418,8 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 	}
 
 
-	public function footer_text( string $text ): string {
+	public function footer_text( $text ): string {
+		$text = is_string( $text ) ? $text : '';
 		if ( ! function_exists( 'get_current_screen' ) ) {
 			return $text;
 		}

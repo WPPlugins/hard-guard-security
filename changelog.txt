@@ -1,3 +1,8 @@
+= 1.18.5 =
+* Added a read-only Admin username check under Settings > Data hiding. It detects whether an administrator account uses the common default login `admin` and recommends changing it to a unique username without modifying users, passwords, roles, or capabilities.
+* Hardened the `admin_footer_text` integration so Hard Guard Security safely accepts `null` or other non-string values returned by earlier third-party filters, preventing a PHP TypeError in the WordPress admin.
+* The footer compatibility change preserves existing footer text outside Hard Guard Security screens and does not alter scanner, firewall, login-protection, or authentication behaviour.
+
 = 1.18.4 =
 * Database Scanner: recognise native WordPress oEmbed markup so its intentionally hidden `wp-embedded-content` iframe is not misclassified as a High-risk hidden external iframe.
 * The exemption requires the full WordPress oEmbed marker set; generic hidden external iframes remain High and other malware rules still analyse the same database value.

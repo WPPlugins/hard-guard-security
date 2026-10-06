@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.4
+Stable tag: 1.18.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -58,6 +58,7 @@ https://www.youtube.com/watch?v=CKiPjClNP9A
 * SSL certificate, HTTPS redirect, mixed-content, and live security-header diagnostics.
 * HSTS, upgrade-insecure-requests, MIME-sniffing, Referrer-Policy, frame protection, Permissions-Policy, and X-Powered-By controls.
 * XML-RPC, REST user listing, author enumeration, user sitemap, directory indexing, sensitive-file, uploads PHP, and file-editor hardening.
+* Read-only Admin username check under Settings > Data hiding warns when an administrator account still uses the common default login `admin`; the check never changes user accounts.
 * Daily Server Rules Integrity + Auto-Heal for Hard Guard-managed .htaccess blocks, with safety-check rollback.
 * Upload Directory Shield adds a second managed .htaccess layer directly in WordPress uploads on Apache/LiteSpeed.
 * Suspicious .htaccess detection identifies dangerous PHP/CGI execution directives during daily checks and manual malware scans.
@@ -201,6 +202,11 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.5 =
+* Added a read-only Admin username check under Settings > Data hiding. It detects an administrator account using the common default login `admin` and recommends a unique username without changing the account automatically.
+* Improved compatibility with third-party plugins that return `null` or another non-string value through the WordPress `admin_footer_text` filter. Hard Guard Security now normalizes such values before rendering its own footer, preventing a PHP TypeError.
+* The footer change is defensive only: it preserves the incoming footer on non-Hard Guard screens and does not change any security, authentication, scanner, or firewall setting.
+
 = 1.18.4 =
 * Fixed a Database Scanner false positive where standard WordPress oEmbed markup was rated High because WordPress intentionally hides the embed iframe before JavaScript sizes it.
 * Only the native WordPress oEmbed pattern is exempt from the hidden-external-iframe rule; unrelated hidden iframes remain fully detected.

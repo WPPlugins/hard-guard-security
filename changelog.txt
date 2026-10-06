@@ -1,3 +1,18 @@
+= 1.18.8 =
+* Added Tools > Plugins file integrity directly below File Integrity.
+* Verifies installed WordPress.org plugins against official exact-version checksum manifests from downloads.wordpress.org/plugin-checksums/.
+* Uses SHA-256 when available, with MD5 as a compatibility fallback; installed file contents and hashes remain local.
+* Reports modified, missing, added, and symbolic-link plugin files, with executable PHP-like differences elevated to Critical.
+* Adds per-plugin Good, Warning, Critical, Unverified, and Error summaries without treating a missing checksum manifest as malware.
+* Skips checksum requests for plugins that explicitly declare a non-WordPress.org update source.
+* Added privacy documentation for the WordPress.org plugin checksum service and neutralized the checksum request User-Agent.
+
+= 1.18.7 =
+* Malware Scanner now strips PHP comments before persistence/signature severity analysis so documentation, IOC notes, and code examples cannot be promoted to High/Critical malware findings.
+* Comment stripping preserves byte offsets and line numbers for accurate excerpts and source locations.
+* High-confidence signatures found only inside PHP comments are reported, when applicable, as Informational (score 5) rather than executable malware.
+* Real executable matches keep their existing severity and detection behaviour; non-PHP configuration checks remain unchanged.
+
 = 1.18.6 =
 * File Permissions Scan now records every checked item, including Good results, instead of listing only selected healthy paths and problem findings.
 * Permission results are ordered by severity: Critical first, then Warning, then Good; paths within the same severity are sorted naturally.

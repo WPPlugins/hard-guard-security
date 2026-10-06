@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.6
+Stable tag: 1.18.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -44,6 +44,7 @@ https://www.youtube.com/watch?v=CKiPjClNP9A
 * Known-vulnerability matching is performed locally against a signed Hard Guard threat-intelligence database; plugin/theme inventory and scan results are not sent to Hard Guard.
 * Outdated components are identified separately from known vulnerabilities using WordPress' existing local update cache, without Hard Guard forcing an additional inventory request.
 * WordPress Core integrity checks using official WordPress.org checksums.
+* WordPress.org plugin file integrity verification using exact-version official checksum manifests.
 * File-permission diagnostics and checks for unexpected executable files.
 
 = Antispam & Country Blocking =
@@ -102,10 +103,13 @@ Cloudflare privacy policy: https://www.cloudflare.com/privacypolicy/
 
 = WordPress.org checksum services =
 
-When an administrator runs the WordPress Core integrity check, the plugin requests official checksum data for the installed WordPress version and locale. Website file contents are not sent to WordPress.org.
+When an administrator runs the WordPress Core integrity check, the plugin requests official checksum data for the installed WordPress version and locale. When an administrator runs Plugins file integrity, the plugin requests the official checksum manifest for each eligible installed plugin by plugin slug and exact installed version from `https://downloads.wordpress.org/plugin-checksums/<slug>/<version>.json`. Hard Guard uses a neutral `Hard-Guard-Security/<version>` User-Agent for plugin checksum requests. Website file contents, file hashes, user data, and the site URL are not intentionally sent in these requests; comparison is performed locally. As with any HTTPS request, WordPress.org can observe normal connection metadata such as the requesting server/proxy IP address and request time.
+
+Plugins that declare a non-WordPress.org update source are not queried. A missing manifest is reported as Unverified rather than unsafe.
 
 WordPress.org privacy policy: https://wordpress.org/about/privacy/
 Core checksum reference: https://developer.wordpress.org/reference/functions/get_core_checksums/
+Plugin checksum verification guidance: https://developer.wordpress.org/news/2024/09/website-security-checks-wp-cli-for-site-owners-and-administrators/
 
 
 = Hard Guard vulnerability intelligence database =
@@ -202,6 +206,21 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.8 =
+* Added Tools > Plugins file integrity directly below File Integrity.
+* Verifies installed WordPress.org plugins against official exact-version checksum manifests from downloads.wordpress.org/plugin-checksums/.
+* Uses SHA-256 when published, with MD5 only as a compatibility fallback, and compares all hashes locally without uploading plugin files.
+* Reports modified, missing, added, and symbolic-link files; executable PHP-like additions or changes are Critical and other file differences are Warning.
+* Shows per-plugin verification status and totals for matching, changed, Unverified, and errored plugins.
+* Premium, custom, non-WordPress.org, renamed, or versions without a published manifest are reported as Unverified rather than infected.
+* Plugin checksum requests use a neutral Hard-Guard-Security/<version> User-Agent and send only the requested plugin slug/version in the URL; the readme external-services disclosure was updated accordingly.
+
+= 1.18.7 =
+* Malware Scanner now removes PHP comments from persistence/signature analysis before assigning executable-code severity, preventing documentation and code examples from becoming High/Critical findings.
+* PHP comment stripping preserves line breaks and byte offsets so real executable matches still point to the correct source location.
+* High-confidence malware-like patterns found only inside PHP comments are classified as Informational (score 5) instead of Low, Suspicious, High, or Critical.
+* Executable versions of the same patterns remain fully detected at their existing severity; no path, uploads, hidden-file, .htaccess, or server-configuration protections were weakened.
+
 = 1.18.6 =
 * File Permissions Scan now records every checked item, including Good results, instead of listing only selected healthy paths and problem findings.
 * Permission results are ordered by severity: Critical first, then Warning, then Good; paths within the same severity are sorted naturally.

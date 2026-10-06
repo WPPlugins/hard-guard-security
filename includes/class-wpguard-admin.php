@@ -27,6 +27,7 @@ final class WPGUARD_Admin {
 		add_action( 'admin_post_wpguard_import', array( $this, 'import_settings' ) );
 		add_action( 'admin_post_wpguard_generate_recovery', array( $this, 'generate_recovery' ) );
 		add_action( 'admin_post_wpguard_run_file_integrity', array( $this, 'run_file_integrity' ) );
+		add_action( 'admin_post_wpguard_run_plugin_integrity', array( $this, 'run_plugin_integrity' ) );
 		add_action( 'admin_post_wpguard_run_permissions_scan', array( $this, 'run_permissions_scan' ) );
 		add_filter( 'admin_footer_text', array( $this, 'footer_text' ) );
 	}
@@ -963,8 +964,9 @@ final class WPGUARD_Admin {
 				<p class="description"><strong><?php esc_html_e( 'Important:', 'hard-guard-security' ); ?></strong> <?php esc_html_e( 'These codes weaken the selected protection while present. Delete them immediately after access is restored and the problem is fixed.', 'hard-guard-security' ); ?></p>
 			</div>
 			<?php
-			$integrity_result = get_option( 'wpguard_file_integrity_result', array() );
-			$permission_result = get_option( 'wpguard_file_permissions_result', array() );
+			$integrity_result        = get_option( 'wpguard_file_integrity_result', array() );
+			$plugin_integrity_result = get_option( 'wpguard_plugin_integrity_result', array() );
+			$permission_result       = get_option( 'wpguard_file_permissions_result', array() );
 			?>
 			<div class="wpguard-panel">
 				<h2><?php esc_html_e( 'File Integrity', 'hard-guard-security' ); ?></h2>
@@ -976,6 +978,17 @@ final class WPGUARD_Admin {
 					<?php submit_button( __( 'Run File Integrity Scan', 'hard-guard-security' ), 'primary', 'submit', false ); ?>
 				</form>
 				<?php $this->render_integrity_result( is_array( $integrity_result ) ? $integrity_result : array() ); ?>
+			</div>
+			<div class="wpguard-panel">
+				<h2><?php esc_html_e( 'Plugins file integrity', 'hard-guard-security' ); ?></h2>
+				<p><?php esc_html_e( 'Verifies installed WordPress.org plugins against the official checksum manifest for each exact installed plugin version. Modified, missing, added, and symbolic-link files are reported without changing anything on disk.', 'hard-guard-security' ); ?></p>
+				<p class="description"><?php esc_html_e( 'Premium, custom, renamed, or older plugin versions without a published WordPress.org checksum manifest are shown as Unverified, not as infected. Only the plugin slug and installed version are sent to downloads.wordpress.org; plugin file contents stay on this server.', 'hard-guard-security' ); ?></p>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+					<input type="hidden" name="action" value="wpguard_run_plugin_integrity">
+					<?php wp_nonce_field( 'wpguard_run_plugin_integrity' ); ?>
+					<?php submit_button( __( 'Run Plugins File Integrity Scan', 'hard-guard-security' ), 'secondary', 'submit', false ); ?>
+				</form>
+				<?php $this->render_plugin_integrity_result( is_array( $plugin_integrity_result ) ? $plugin_integrity_result : array() ); ?>
 			</div>
 			<div class="wpguard-panel">
 				<h2><?php esc_html_e( 'File Permissions Scan', 'hard-guard-security' ); ?></h2>
@@ -1019,6 +1032,7 @@ final class WPGUARD_Admin {
 			'wordpress_nginx'       => 'https://developer.wordpress.org/advanced-administration/server/web-server/nginx/',
 			'wordpress_https'       => 'https://developer.wordpress.org/advanced-administration/security/https/',
 			'wordpress_checksums'   => 'https://developer.wordpress.org/reference/functions/get_core_checksums/',
+			'wordpress_plugin_checksums' => 'https://developer.wordpress.org/news/2024/09/website-security-checks-wp-cli-for-site-owners-and-administrators/',
 			'wordpress_plugin_checksums' => 'https://developer.wordpress.org/cli/commands/plugin/verify-checksums/',
 			'wordpress_permissions' => 'https://developer.wordpress.org/advanced-administration/server/file-permissions/',
 			'mdn_hsts'                => 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Strict-Transport-Security',
@@ -1558,6 +1572,11 @@ SYMLINK = symbolic link in the WordPress root, wp-admin, or wp-includes; the sca
 				<p><?php esc_html_e( 'For existing files, the report shows the file size and filesystem modification time. First detected is preserved while the same unresolved finding continues across later scans. The modification time does not identify who changed the file and is not guaranteed to be its creation time.', 'hard-guard-security' ); ?></p>
 				<p><?php esc_html_e( 'The File Integrity scan is read-only. It does not delete, restore, quarantine, or modify files. Back up the site and verify whether hosting, a security product, deployment tooling, an update, or a developer intentionally created or changed a reported file before taking action.', 'hard-guard-security' ); ?></p>
 				<p><a href="<?php echo esc_url( $links['wordpress_checksums'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'Official WordPress core checksum reference ↗', 'hard-guard-security' ); ?></a></p>
+				<h3><?php esc_html_e( 'Plugins file integrity', 'hard-guard-security' ); ?></h3>
+				<p><?php esc_html_e( 'This read-only scan requests the official WordPress.org checksum manifest for each installed plugin slug and exact installed version, then compares SHA-256 checksums locally. If SHA-256 is unavailable for a manifest entry, MD5 is used as a compatibility fallback.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'Modified and missing files are reported. Files present inside a plugin directory but absent from the official package are reported as Added; executable PHP-like additions are Critical. Symbolic links are reported and not followed.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'Plugins without a published WordPress.org checksum manifest, including many premium or custom plugins, are marked Unverified. Unverified is not a malware verdict.', 'hard-guard-security' ); ?></p>
+				<p><a href="<?php echo esc_url( $links['wordpress_plugin_checksums'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'WordPress plugin checksum verification guidance ↗', 'hard-guard-security' ); ?></a></p>
 				<h3><?php esc_html_e( 'File Permissions Scan', 'hard-guard-security' ); ?></h3>
 				<p><?php esc_html_e( 'This read-only scan checks important paths and recursively reviews core, plugin, and theme directories. World-writable paths are critical; group-writable or executable files are warnings because correct ownership models differ between hosting platforms.', 'hard-guard-security' ); ?></p>
 				<p><?php esc_html_e( 'Do not apply recursive chmod commands directly from a generic recommendation. Confirm the correct owner, group, PHP handler, and deployment method with the hosting provider.', 'hard-guard-security' ); ?></p>
@@ -1950,6 +1969,35 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 		exit;
 	}
 
+	public function run_plugin_integrity(): void {
+		$this->guard_post( 'wpguard_run_plugin_integrity' );
+		$result = WPGUARD_File_Integrity::scan_plugin_integrity();
+		update_option( 'wpguard_plugin_integrity_result', $result, false );
+		$critical = (int) ( $result['critical_count'] ?? 0 );
+		$warnings = (int) ( $result['warning_count'] ?? 0 );
+		$changed  = (int) ( $result['changed_count'] ?? 0 );
+		$unverified = (int) ( $result['unverifiable_count'] ?? 0 );
+		if ( ! empty( $result['errors'] ) ) {
+			$this->set_notice( 'warning', __( 'The Plugins file integrity scan completed with one or more retrieval or filesystem errors. Review the report below.', 'hard-guard-security' ) );
+		} elseif ( $critical > 0 ) {
+			/* translators: %d: number of critical checksum findings. */
+			$this->set_notice( 'warning', sprintf( _n( 'The plugin integrity scan found %d critical file difference.', 'The plugin integrity scan found %d critical file differences.', $critical, 'hard-guard-security' ), $critical ) );
+		} elseif ( $changed > 0 || $warnings > 0 ) {
+			/* translators: %d: number of plugins with file differences. */
+			$this->set_notice( 'warning', sprintf( _n( 'The plugin integrity scan found changes in %d plugin.', 'The plugin integrity scan found changes in %d plugins.', $changed, 'hard-guard-security' ), $changed ) );
+		} else {
+			$message = __( 'All verifiable WordPress.org plugins match their official checksum manifests.', 'hard-guard-security' );
+			if ( $unverified > 0 ) {
+				/* translators: %d: plugins without an official checksum manifest. */
+				$message .= ' ' . sprintf( _n( '%d plugin could not be verified.', '%d plugins could not be verified.', $unverified, 'hard-guard-security' ), $unverified );
+			}
+			$this->set_notice( 'success', $message );
+		}
+		WPGUARD_Logger::log( 'plugin_integrity_scan', WPGUARD_IP::client_ip(), wp_get_current_user()->user_login, __( 'Manual plugin file integrity scan completed.', 'hard-guard-security' ), array( 'critical' => $critical, 'warnings' => $warnings, 'changed_plugins' => $changed, 'unverified_plugins' => $unverified ), false );
+		wp_safe_redirect( admin_url( 'admin.php?page=wpguard-tools#wpguard-plugin-integrity-results' ) );
+		exit;
+	}
+
 	public function run_permissions_scan(): void {
 		$this->guard_post( 'wpguard_run_permissions_scan' );
 		$result = WPGUARD_File_Integrity::scan_permissions();
@@ -2048,6 +2096,69 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 			default:
 				return __( 'ADDED', 'hard-guard-security' );
 		}
+	}
+
+	private function render_plugin_integrity_result( array $result ): void {
+		if ( empty( $result['scanned_at'] ) ) {
+			return;
+		}
+		?>
+		<div id="wpguard-plugin-integrity-results" class="wpguard-scan-results">
+			<h3><?php esc_html_e( 'Latest Plugins file integrity result', 'hard-guard-security' ); ?></h3>
+			<p class="description"><?php echo esc_html( sprintf( /* translators: %s: UTC scan time. */ __( 'Scanned at %s UTC using official checksum manifests for exact installed plugin versions.', 'hard-guard-security' ), (string) $result['scanned_at'] ) ); ?></p>
+			<div class="wpguard-cards">
+				<div class="wpguard-card"><strong><?php echo esc_html( (string) ( $result['plugin_count'] ?? 0 ) ); ?></strong><span><?php esc_html_e( 'plugins found', 'hard-guard-security' ); ?></span></div>
+				<div class="wpguard-card"><strong><?php echo esc_html( (string) ( $result['verified_count'] ?? 0 ) ); ?></strong><span><?php esc_html_e( 'official manifests', 'hard-guard-security' ); ?></span></div>
+				<div class="wpguard-card"><strong><?php echo esc_html( (string) ( $result['clean_count'] ?? 0 ) ); ?></strong><span><?php esc_html_e( 'matching plugins', 'hard-guard-security' ); ?></span></div>
+				<div class="wpguard-card"><strong><?php echo esc_html( (string) ( $result['changed_count'] ?? 0 ) ); ?></strong><span><?php esc_html_e( 'plugins changed', 'hard-guard-security' ); ?></span></div>
+				<div class="wpguard-card"><strong><?php echo esc_html( (string) ( $result['unverifiable_count'] ?? 0 ) ); ?></strong><span><?php esc_html_e( 'unverified', 'hard-guard-security' ); ?></span></div>
+				<div class="wpguard-card"><strong><?php echo esc_html( (string) ( $result['checked_files'] ?? 0 ) ); ?></strong><span><?php esc_html_e( 'files checksummed', 'hard-guard-security' ); ?></span></div>
+			</div>
+			<?php $this->render_scan_errors( $result ); ?>
+			<?php $this->render_plugin_integrity_plugins( is_array( $result['plugins'] ?? null ) ? $result['plugins'] : array() ); ?>
+			<?php $this->render_plugin_integrity_findings( is_array( $result['findings'] ?? null ) ? $result['findings'] : array() ); ?>
+			<?php if ( ! empty( $result['truncated'] ) ) : ?>
+				<p class="notice notice-warning inline"><strong><?php esc_html_e( 'The plugin integrity report reached its safety limit. Review the results shown and rerun after reducing unusually large plugin directories if necessary.', 'hard-guard-security' ); ?></strong></p>
+			<?php endif; ?>
+			<p class="description"><?php esc_html_e( 'A checksum difference proves that the installed files differ from the official WordPress.org package for that exact version; it does not by itself prove malware. Confirm intentional customizations before replacing files.', 'hard-guard-security' ); ?></p>
+		</div>
+		<?php
+	}
+
+	private function render_plugin_integrity_plugins( array $plugins ): void {
+		if ( empty( $plugins ) ) {
+			return;
+		}
+		echo '<h4>' . esc_html__( 'Plugin verification summary', 'hard-guard-security' ) . '</h4>';
+		echo '<div class="wpguard-table-scroll"><table class="widefat striped"><thead><tr>';
+		echo '<th>' . esc_html__( 'Plugin', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Version', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Status', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Files checked', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Modified', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Missing', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Added', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Details', 'hard-guard-security' ) . '</th>';
+		echo '</tr></thead><tbody>';
+		foreach ( $plugins as $plugin ) {
+			$status = sanitize_key( (string) ( $plugin['status'] ?? 'unverified' ) );
+			echo '<tr><td><strong>' . esc_html( (string) ( $plugin['name'] ?? '' ) ) . '</strong><br><code>' . esc_html( (string) ( $plugin['slug'] ?? '' ) ) . '</code></td><td>' . esc_html( (string) ( $plugin['version'] ?? '' ) ) . '</td><td>';
+			$this->ssl_badge( $status );
+			echo '</td><td>' . esc_html( (string) ( $plugin['checked_files'] ?? 0 ) ) . '</td><td>' . esc_html( (string) ( $plugin['modified_count'] ?? 0 ) ) . '</td><td>' . esc_html( (string) ( $plugin['missing_count'] ?? 0 ) ) . '</td><td>' . esc_html( (string) ( $plugin['added_count'] ?? 0 ) ) . '</td><td>' . esc_html( (string) ( $plugin['note'] ?? '' ) ) . '</td></tr>';
+		}
+		echo '</tbody></table></div>';
+	}
+
+	private function render_plugin_integrity_findings( array $findings ): void {
+		echo '<h4>' . esc_html__( 'File differences', 'hard-guard-security' ) . '</h4>';
+		if ( empty( $findings ) ) {
+			echo '<p><strong>✅ ' . esc_html__( 'No file differences were recorded for plugins with official checksum manifests.', 'hard-guard-security' ) . '</strong></p>';
+			return;
+		}
+		echo '<div class="wpguard-table-scroll"><table class="widefat striped"><thead><tr>';
+		echo '<th>' . esc_html__( 'Change', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Severity', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Plugin', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Version', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'File path', 'hard-guard-security' ) . '</th><th>' . esc_html__( 'Explanation', 'hard-guard-security' ) . '</th>';
+		echo '</tr></thead><tbody>';
+		foreach ( $findings as $finding ) {
+			$status = sanitize_key( (string) ( $finding['status'] ?? 'warning' ) );
+			$change = sanitize_key( (string) ( $finding['change'] ?? 'modified' ) );
+			echo '<tr><td><strong>' . esc_html( strtoupper( str_replace( '-', ' ', $change ) ) ) . '</strong></td><td>';
+			$this->ssl_badge( $status );
+			echo '</td><td>' . esc_html( (string) ( $finding['plugin'] ?? '' ) ) . '</td><td>' . esc_html( (string) ( $finding['version'] ?? '' ) ) . '</td><td><code class="wpguard-break-all">' . esc_html( (string) ( $finding['file'] ?? '' ) ) . '</code></td><td>' . esc_html( (string) ( $finding['message'] ?? '' ) ) . '</td></tr>';
+		}
+		echo '</tbody></table></div>';
 	}
 
 	private function render_permissions_result( array $result ): void {

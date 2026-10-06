@@ -10,6 +10,8 @@ final class WPGUARD_File_Integrity {
 	private const MAX_FINDINGS            = 400;
 	private const MAX_FILES               = 30000;
 	private const MAX_PERMISSION_ITEMS    = 100000;
+	private const MAX_PLUGIN_FILES        = 200000;
+	private const MAX_PLUGIN_FINDINGS     = 10000;
 
 	/** @return array<string,mixed> */
 	public static function scan_integrity(): array {
@@ -116,6 +118,363 @@ final class WPGUARD_File_Integrity {
 		self::sort_integrity_findings( $result );
 
 		return $result;
+	}
+
+	/** @return array<string,mixed> */
+	public static function scan_plugin_integrity(): array {
+		self::extend_time_limit();
+
+		$result = array(
+			'scanned_at'          => current_time( 'mysql', true ),
+			'plugin_count'        => 0,
+			'verified_count'      => 0,
+			'clean_count'         => 0,
+			'changed_count'       => 0,
+			'unverifiable_count'  => 0,
+			'error_count'         => 0,
+			'checked_files'       => 0,
+			'critical_count'      => 0,
+			'warning_count'       => 0,
+			'modified_count'      => 0,
+			'missing_count'       => 0,
+			'added_count'         => 0,
+			'symlink_count'       => 0,
+			'enumerated_files'    => 0,
+			'file_limit'          => self::MAX_PLUGIN_FILES,
+			'finding_limit'       => self::MAX_PLUGIN_FINDINGS,
+			'truncated'           => false,
+			'plugins'             => array(),
+			'findings'            => array(),
+			'errors'              => array(),
+		);
+
+		if ( ! function_exists( 'get_plugins' ) ) {
+			$include = WPGUARD_Filesystem::admin_path( 'includes/plugin.php' );
+			if ( is_readable( $include ) ) {
+				require_once $include;
+			}
+		}
+		if ( ! function_exists( 'get_plugins' ) ) {
+			$result['errors'][] = __( 'WordPress plugin inventory support is unavailable on this installation.', 'hard-guard-security' );
+			return $result;
+		}
+
+		$plugins = get_plugins();
+		if ( ! is_array( $plugins ) ) {
+			$result['errors'][] = __( 'The installed plugin list could not be read.', 'hard-guard-security' );
+			return $result;
+		}
+
+		$update_cache = get_site_transient( 'update_plugins' );
+		$seen_roots   = array();
+
+		foreach ( $plugins as $plugin_file => $data ) {
+			$plugin_file = self::normalise_relative_path( (string) $plugin_file );
+			if ( '' === $plugin_file || ! self::safe_relative_path( $plugin_file ) ) {
+				continue;
+			}
+
+			$data = is_array( $data ) ? $data : array();
+			$version = trim( (string) ( $data['Version'] ?? '' ) );
+			$name    = trim( (string) ( $data['Name'] ?? $plugin_file ) );
+			$dir     = dirname( $plugin_file );
+			$single  = '.' === $dir;
+			$root_key = $single ? $plugin_file : $dir;
+			if ( isset( $seen_roots[ $root_key ] ) ) {
+				continue;
+			}
+			$seen_roots[ $root_key ] = true;
+
+			++$result['plugin_count'];
+			$slug = self::plugin_slug( $plugin_file, $update_cache );
+			$plugin_result = array(
+				'name'           => '' !== $name ? $name : $plugin_file,
+				'slug'           => $slug,
+				'version'        => $version,
+				'plugin_file'    => $plugin_file,
+				'status'         => 'unverified',
+				'checked_files'  => 0,
+				'critical_count' => 0,
+				'warning_count'  => 0,
+				'modified_count' => 0,
+				'missing_count'  => 0,
+				'added_count'    => 0,
+				'symlink_count'  => 0,
+				'note'           => '',
+			);
+
+			$update_uri = trim( (string) ( $data['UpdateURI'] ?? '' ) );
+			if ( '' !== $update_uri && ! self::is_wordpress_org_update_uri( $update_uri ) ) {
+				$plugin_result['note'] = __( 'This plugin declares a non-WordPress.org update source, so WordPress.org checksums were not requested.', 'hard-guard-security' );
+				++$result['unverifiable_count'];
+				$result['plugins'][] = $plugin_result;
+				continue;
+			}
+			if ( '' === $slug || '' === $version ) {
+				$plugin_result['note'] = __( 'The plugin slug or installed version could not be determined safely.', 'hard-guard-security' );
+				++$result['unverifiable_count'];
+				$result['plugins'][] = $plugin_result;
+				continue;
+			}
+
+			$manifest = self::fetch_plugin_checksum_manifest( $slug, $version );
+			if ( is_wp_error( $manifest ) ) {
+				if ( 'wpguard_plugin_checksum_unavailable' === $manifest->get_error_code() ) {
+					$plugin_result['note'] = __( 'No official WordPress.org checksum manifest is published for this exact installed version. This does not by itself mean the plugin is unsafe.', 'hard-guard-security' );
+					++$result['unverifiable_count'];
+				} else {
+					$plugin_result['status'] = 'error';
+					$plugin_result['note']   = $manifest->get_error_message();
+					++$result['error_count'];
+					$result['errors'][] = sprintf(
+						/* translators: 1: plugin name, 2: error message. */
+						__( '%1$s: %2$s', 'hard-guard-security' ),
+						$plugin_result['name'],
+						$manifest->get_error_message()
+					);
+				}
+				$result['plugins'][] = $plugin_result;
+				continue;
+			}
+
+			$files = isset( $manifest['files'] ) && is_array( $manifest['files'] ) ? $manifest['files'] : array();
+			if ( empty( $files ) ) {
+				$plugin_result['status'] = 'error';
+				$plugin_result['note']   = __( 'WordPress.org returned an empty or invalid checksum manifest for this plugin version.', 'hard-guard-security' );
+				++$result['error_count'];
+				$result['plugins'][] = $plugin_result;
+				continue;
+			}
+
+			++$result['verified_count'];
+			$expected = array();
+			$plugin_root = $single ? wp_normalize_path( WP_PLUGIN_DIR ) : wp_normalize_path( trailingslashit( WP_PLUGIN_DIR ) . $dir );
+
+			foreach ( $files as $relative => $hashes ) {
+				$relative = self::normalise_relative_path( (string) $relative );
+				if ( '' === $relative || ! self::safe_relative_path( $relative ) || ! is_array( $hashes ) ) {
+					continue;
+				}
+				$expected[ $relative ] = $hashes;
+				$absolute = wp_normalize_path( trailingslashit( $plugin_root ) . $relative );
+				++$result['checked_files'];
+				++$plugin_result['checked_files'];
+
+				if ( ! is_file( $absolute ) && ! is_link( $absolute ) ) {
+					++$result['missing_count'];
+					++$plugin_result['missing_count'];
+					self::add_plugin_integrity_finding( $result, $plugin_result, self::is_executable_script( $relative ) ? 'critical' : 'warning', 'removed', $relative, __( 'This file is listed in the official WordPress.org plugin package but is missing from the installed plugin.', 'hard-guard-security' ) );
+					continue;
+				}
+
+				if ( is_link( $absolute ) ) {
+					++$result['symlink_count'];
+					++$plugin_result['symlink_count'];
+					self::add_plugin_integrity_finding( $result, $plugin_result, self::is_executable_script( $relative ) ? 'critical' : 'warning', 'symlink', $relative, __( 'The official plugin package expects a regular file at this path, but the installed path is a symbolic link. The link was not followed for checksum verification.', 'hard-guard-security' ) );
+					continue;
+				}
+
+				$algorithm = ! empty( $hashes['sha256'] ) ? 'sha256' : ( ! empty( $hashes['md5'] ) ? 'md5' : '' );
+				$expected_hash = '' !== $algorithm ? strtolower( (string) $hashes[ $algorithm ] ) : '';
+				if ( '' === $algorithm || '' === $expected_hash ) {
+					self::add_plugin_integrity_finding( $result, $plugin_result, 'warning', 'checksum-unavailable', $relative, __( 'The official manifest did not provide a usable SHA-256 or MD5 checksum for this file.', 'hard-guard-security' ) );
+					continue;
+				}
+				$actual_hash = @hash_file( $algorithm, $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An unreadable file becomes an integrity finding instead of aborting the scan.
+				if ( ! is_string( $actual_hash ) || ! hash_equals( $expected_hash, strtolower( $actual_hash ) ) ) {
+					++$result['modified_count'];
+					++$plugin_result['modified_count'];
+					self::add_plugin_integrity_finding( $result, $plugin_result, self::is_executable_script( $relative ) ? 'critical' : 'warning', 'modified', $relative, __( 'The installed file checksum does not match the official WordPress.org checksum for this exact plugin version.', 'hard-guard-security' ) );
+				}
+			}
+
+			if ( ! $single && empty( $result['truncated'] ) ) {
+				self::scan_unexpected_plugin_files( $plugin_root, $expected, $result, $plugin_result );
+			}
+
+			if ( $plugin_result['critical_count'] > 0 ) {
+				$plugin_result['status'] = 'critical';
+				$plugin_result['note']   = __( 'One or more executable or security-sensitive plugin files differ from the official package.', 'hard-guard-security' );
+				++$result['changed_count'];
+			} elseif ( $plugin_result['warning_count'] > 0 ) {
+				$plugin_result['status'] = 'warning';
+				$plugin_result['note']   = __( 'One or more plugin files differ from the official package and require review.', 'hard-guard-security' );
+				++$result['changed_count'];
+			} else {
+				$plugin_result['status'] = 'good';
+				$plugin_result['note']   = __( 'All files covered by the official checksum manifest match this installed version.', 'hard-guard-security' );
+				++$result['clean_count'];
+			}
+			$result['plugins'][] = $plugin_result;
+
+			if ( ! empty( $result['truncated'] ) && $result['enumerated_files'] >= self::MAX_PLUGIN_FILES ) {
+				break;
+			}
+		}
+
+		self::sort_plugin_integrity_result( $result );
+		return $result;
+	}
+
+	/** @param mixed $update_cache */
+	private static function plugin_slug( string $plugin_file, $update_cache ): string {
+		foreach ( array( 'response', 'no_update' ) as $bucket ) {
+			if ( is_object( $update_cache ) && isset( $update_cache->{$bucket} ) && is_array( $update_cache->{$bucket} ) && isset( $update_cache->{$bucket}[ $plugin_file ] ) ) {
+				$item = $update_cache->{$bucket}[ $plugin_file ];
+				if ( is_object( $item ) && ! empty( $item->slug ) ) {
+					$slug = sanitize_key( (string) $item->slug );
+					if ( '' !== $slug ) {
+						return $slug;
+					}
+				}
+			}
+		}
+		$dir = dirname( $plugin_file );
+		return '.' === $dir ? sanitize_key( pathinfo( $plugin_file, PATHINFO_FILENAME ) ) : sanitize_key( basename( $dir ) );
+	}
+
+	private static function is_wordpress_org_update_uri( string $uri ): bool {
+		$host = strtolower( (string) wp_parse_url( $uri, PHP_URL_HOST ) );
+		return 'wordpress.org' === $host || 'www.wordpress.org' === $host || 'plugins.wordpress.org' === $host;
+	}
+
+	/** @return array<string,mixed>|WP_Error */
+	private static function fetch_plugin_checksum_manifest( string $slug, string $version ) {
+		$url = 'https://downloads.wordpress.org/plugin-checksums/' . rawurlencode( $slug ) . '/' . rawurlencode( $version ) . '.json';
+		$response = wp_safe_remote_get(
+			$url,
+			array(
+				'timeout'     => 8,
+				'redirection' => 2,
+				'user-agent'  => 'Hard-Guard-Security/' . ( defined( 'WPGUARD_VERSION' ) ? WPGUARD_VERSION : 'unknown' ),
+				'headers'     => array( 'Accept' => 'application/json' ),
+			)
+		);
+		if ( is_wp_error( $response ) ) {
+			return new WP_Error( 'wpguard_plugin_checksum_request', sprintf( /* translators: %s: network error message. */ __( 'Could not retrieve WordPress.org plugin checksums: %s', 'hard-guard-security' ), $response->get_error_message() ) );
+		}
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 404 === $code ) {
+			return new WP_Error( 'wpguard_plugin_checksum_unavailable', __( 'No checksum manifest is available for this plugin version.', 'hard-guard-security' ) );
+		}
+		if ( 200 !== $code ) {
+			return new WP_Error( 'wpguard_plugin_checksum_http', sprintf( /* translators: %d: HTTP response code. */ __( 'WordPress.org checksum service returned HTTP %d.', 'hard-guard-security' ), $code ) );
+		}
+		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		if ( ! is_array( $decoded ) || empty( $decoded['files'] ) || ! is_array( $decoded['files'] ) ) {
+			return new WP_Error( 'wpguard_plugin_checksum_invalid', __( 'WordPress.org returned an invalid plugin checksum manifest.', 'hard-guard-security' ) );
+		}
+		if ( isset( $decoded['plugin'] ) && '' !== (string) $decoded['plugin'] && sanitize_key( (string) $decoded['plugin'] ) !== sanitize_key( $slug ) ) {
+			return new WP_Error( 'wpguard_plugin_checksum_identity', __( 'The checksum manifest plugin identifier did not match the requested plugin.', 'hard-guard-security' ) );
+		}
+		if ( isset( $decoded['version'] ) && '' !== (string) $decoded['version'] && (string) $decoded['version'] !== $version ) {
+			return new WP_Error( 'wpguard_plugin_checksum_version', __( 'The checksum manifest version did not match the installed plugin version.', 'hard-guard-security' ) );
+		}
+		return $decoded;
+	}
+
+	/** @param array<string,mixed> $expected
+	 *  @param array<string,mixed> $result
+	 *  @param array<string,mixed> $plugin_result
+	 */
+	private static function scan_unexpected_plugin_files( string $plugin_root, array $expected, array &$result, array &$plugin_result ): void {
+		if ( ! is_dir( $plugin_root ) ) {
+			return;
+		}
+		try {
+			$iterator = new RecursiveIteratorIterator(
+				new RecursiveDirectoryIterator( $plugin_root, FilesystemIterator::SKIP_DOTS ),
+				RecursiveIteratorIterator::LEAVES_ONLY
+			);
+			foreach ( $iterator as $item ) {
+				if ( ++$result['enumerated_files'] > self::MAX_PLUGIN_FILES ) {
+					$result['truncated'] = true;
+					return;
+				}
+				/** @var SplFileInfo $item */
+				if ( ! $item->isFile() && ! $item->isLink() ) {
+					continue;
+				}
+				$path = wp_normalize_path( $item->getPathname() );
+				$prefix = trailingslashit( wp_normalize_path( $plugin_root ) );
+				if ( 0 !== strpos( $path, $prefix ) ) {
+					continue;
+				}
+				$relative = self::normalise_relative_path( substr( $path, strlen( $prefix ) ) );
+				if ( '' === $relative || isset( $expected[ $relative ] ) ) {
+					continue;
+				}
+				++$result['added_count'];
+				++$plugin_result['added_count'];
+				if ( $item->isLink() ) {
+					++$result['symlink_count'];
+					++$plugin_result['symlink_count'];
+				}
+				$is_script = self::is_executable_script( $relative );
+				$message = $item->isLink()
+					? __( 'This symbolic link is not present in the official WordPress.org plugin package. The link was not followed.', 'hard-guard-security' )
+					: ( $is_script
+						? __( 'This executable file is not present in the official WordPress.org plugin package and requires urgent review.', 'hard-guard-security' )
+						: __( 'This file is not present in the official WordPress.org plugin package. Verify whether it was intentionally created by the plugin, hosting, deployment tooling, or a developer.', 'hard-guard-security' ) );
+				self::add_plugin_integrity_finding( $result, $plugin_result, $is_script ? 'critical' : 'warning', $item->isLink() ? 'symlink' : 'added', $relative, $message );
+			}
+		} catch ( UnexpectedValueException $e ) {
+			$plugin_result['status'] = 'error';
+			$plugin_result['note']   = sprintf( /* translators: %s: filesystem error message. */ __( 'Could not enumerate plugin files: %s', 'hard-guard-security' ), $e->getMessage() );
+			++$result['error_count'];
+		}
+	}
+
+	/** @param array<string,mixed> $result
+	 *  @param array<string,mixed> $plugin_result
+	 */
+	private static function add_plugin_integrity_finding( array &$result, array &$plugin_result, string $status, string $change, string $file, string $message ): void {
+		if ( 'critical' === $status ) {
+			++$result['critical_count'];
+			++$plugin_result['critical_count'];
+		} else {
+			++$result['warning_count'];
+			++$plugin_result['warning_count'];
+		}
+		if ( count( $result['findings'] ) >= self::MAX_PLUGIN_FINDINGS ) {
+			$result['truncated'] = true;
+			return;
+		}
+		$result['findings'][] = array(
+			'status'  => $status,
+			'change'  => $change,
+			'plugin'  => (string) $plugin_result['name'],
+			'slug'    => (string) $plugin_result['slug'],
+			'version' => (string) $plugin_result['version'],
+			'file'    => $file,
+			'message' => $message,
+		);
+	}
+
+	/** @param array<string,mixed> $result */
+	private static function sort_plugin_integrity_result( array &$result ): void {
+		$severity = array( 'critical' => 0, 'warning' => 1, 'error' => 2, 'unverified' => 3, 'good' => 4 );
+		usort(
+			$result['plugins'],
+			static function ( array $left, array $right ) use ( $severity ): int {
+				$left_status  = sanitize_key( (string) ( $left['status'] ?? 'unverified' ) );
+				$right_status = sanitize_key( (string) ( $right['status'] ?? 'unverified' ) );
+				$cmp = ( $severity[ $left_status ] ?? 9 ) <=> ( $severity[ $right_status ] ?? 9 );
+				return 0 !== $cmp ? $cmp : strnatcasecmp( (string) ( $left['name'] ?? '' ), (string) ( $right['name'] ?? '' ) );
+			}
+		);
+		usort(
+			$result['findings'],
+			static function ( array $left, array $right ): int {
+				$order = array( 'critical' => 0, 'warning' => 1 );
+				$cmp = ( $order[ sanitize_key( (string) ( $left['status'] ?? 'warning' ) ) ] ?? 9 ) <=> ( $order[ sanitize_key( (string) ( $right['status'] ?? 'warning' ) ) ] ?? 9 );
+				if ( 0 !== $cmp ) {
+					return $cmp;
+				}
+				$cmp = strnatcasecmp( (string) ( $left['plugin'] ?? '' ), (string) ( $right['plugin'] ?? '' ) );
+				return 0 !== $cmp ? $cmp : strnatcasecmp( (string) ( $left['file'] ?? '' ), (string) ( $right['file'] ?? '' ) );
+			}
+		);
 	}
 
 	/** @return array<string,mixed> */

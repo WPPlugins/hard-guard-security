@@ -936,8 +936,15 @@ final class WPGUARD_Scanner {
 		$first_offset = null;
 		$relative_lower = strtolower( $relative_path );
 		$is_php_code = self::is_code_extension( $relative_lower );
+		$signature_content = $is_php_code ? self::php_without_comments( $content ) : $content;
 
-		self::analyse_sc_persistence_content( $content, $relative_lower, $rules, $first_offset );
+		/*
+		 * Content-level persistence signatures must evaluate executable/configuration
+		 * content, not documentation. For PHP-capable files comments are blanked while
+		 * preserving byte offsets and line breaks, so a word or code example in a
+		 * comment cannot become a High/Critical malware finding.
+		 */
+		self::analyse_sc_persistence_content( $signature_content, $relative_lower, $rules, $first_offset );
 
 		/*
 		 * Run executable-code signatures only for PHP-capable files. Searching
@@ -1018,6 +1025,16 @@ final class WPGUARD_Scanner {
 			if ( null === $first_offset ) {
 				$first_offset = (int) $hidden[0][1];
 			}
+		}
+
+		/*
+		 * When a high-confidence executable signature exists only inside a PHP
+		 * comment, keep it out of malware severity scoring. A single informational
+		 * note is allowed so administrators can understand why a suspicious-looking
+		 * code sample or IOC reference was not treated as executable malware.
+		 */
+		if ( $is_php_code && empty( $rules ) ) {
+			self::analyse_php_comment_only_signatures( $content, $rules, $first_offset );
 		}
 
 		$first_offset = null === $first_offset ? 0 : (int) $first_offset;
@@ -1324,6 +1341,92 @@ final class WPGUARD_Scanner {
 		return false;
 	}
 
+	/**
+	 * Return PHP source with comment bytes replaced by spaces while preserving
+	 * line endings and overall byte offsets. Strings and executable tokens stay
+	 * untouched because persistence signatures may legitimately need to inspect
+	 * encoded payload strings.
+	 */
+	private static function php_without_comments( string $content ): string {
+		if ( ! function_exists( 'token_get_all' ) ) {
+			return $content;
+		}
+
+		$out = '';
+		try {
+			$tokens = token_get_all( $content );
+			foreach ( $tokens as $token ) {
+				if ( is_string( $token ) ) {
+					$out .= $token;
+					continue;
+				}
+
+				$type = (int) $token[0];
+				$text = (string) $token[1];
+				if ( in_array( $type, array( T_COMMENT, T_DOC_COMMENT ), true ) ) {
+					/* Preserve offsets/line numbers while making comment content inert. */
+					$out .= (string) preg_replace( '/[^\\r\\n]/', ' ', $text );
+				} else {
+					$out .= $text;
+				}
+			}
+		} catch ( Throwable $exception ) {
+			return $content;
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Report a dangerous-looking signature that occurs only in a PHP comment as
+	 * Informational. This never contributes enough score to become Low,
+	 * Suspicious, High, or Critical.
+	 *
+	 * @param array<int,array<string,mixed>> $rules
+	 */
+	private static function analyse_php_comment_only_signatures( string $content, array &$rules, ?int &$first_offset ): void {
+		if ( ! function_exists( 'token_get_all' ) ) {
+			return;
+		}
+
+		$sc_marker = 'SC_' . 'AUTO_PREPEND';
+		$patterns = array(
+			'/\\b' . preg_quote( $sc_marker, '/' ) . '\\b/i',
+			'/(?:BEGIN|END)[^\\r\\n]{0,60}\\bSC_[A-Z0-9_]{2,}/i',
+			'/\\b(?:eval|assert)\\s*\\(\\s*(?:@\\s*)?(?:base64_decode|gzinflate|gzuncompress|str_rot13)\\s*\\(/i',
+			'/\\b(?:shell_exec|system|passthru|exec|popen|proc_open)\\s*\\([^;]{0,700}\\$_(?:GET|POST|REQUEST|COOKIE|FILES)/is',
+			'/\\bcall_user_func(?:_array)?\\s*\\(\\s*\\$_(?:GET|POST|REQUEST|COOKIE)/is',
+			'/\\b(?:eval|assert)\\s*\\([^;]{0,700}\\$_(?:GET|POST|REQUEST|COOKIE)/is',
+		);
+
+		$offset = 0;
+		try {
+			$tokens = token_get_all( $content );
+			foreach ( $tokens as $token ) {
+				$text = is_array( $token ) ? (string) $token[1] : (string) $token;
+				$type = is_array( $token ) ? (int) $token[0] : null;
+
+				if ( null !== $type && in_array( $type, array( T_COMMENT, T_DOC_COMMENT ), true ) ) {
+					foreach ( $patterns as $pattern ) {
+						if ( preg_match( $pattern, $text, $match, PREG_OFFSET_CAPTURE ) ) {
+							$rules[] = array(
+								'code'  => 'comment_only_signature_reference',
+								'label' => __( 'A malware-like signature appears only inside a PHP comment. It is informational and is not treated as executable malware.', 'hard-guard-security' ),
+								'score' => 5,
+							);
+							$first_offset = self::earlier_offset( $first_offset, $offset + (int) $match[0][1] );
+							return;
+						}
+					}
+				}
+
+				$offset += strlen( $text );
+			}
+		} catch ( Throwable $exception ) {
+			return;
+		}
+	}
+
 	private static function php_code_view( string $content ): string {
 		if ( ! function_exists( 'token_get_all' ) ) {
 			return $content;
@@ -1450,6 +1553,8 @@ final class WPGUARD_Scanner {
 				return __( 'Request-controlled data appears to be evaluated as PHP code.', 'hard-guard-security' );
 			case 'php_hidden_in_static_file':
 				return __( 'PHP code marker found inside a static or media file.', 'hard-guard-security' );
+			case 'comment_only_signature_reference':
+				return __( 'A malware-like signature appears only inside a PHP comment. It is informational and is not treated as executable malware.', 'hard-guard-security' );
 			case 'sc_observed_backdoor_plugin_path':
 				return __( 'File matches a published SC backdoor plugin path (hyper-engine-kit).', 'hard-guard-security' );
 			case 'sc_observed_shim_path':
@@ -1546,6 +1651,7 @@ final class WPGUARD_Scanner {
 			'request_callback_execution',
 			'request_code_evaluation',
 			'php_hidden_in_static_file',
+			'comment_only_signature_reference',
 			'sc_observed_backdoor_plugin_path',
 			'sc_observed_shim_path',
 			'hidden_php_wp_content_root',
@@ -1588,6 +1694,7 @@ final class WPGUARD_Scanner {
 			'Request data appears to select a callback executed through call_user_func().',
 			'Request-controlled data appears to be evaluated as PHP code.',
 			'PHP code marker found inside a static or media file.',
+			'A malware-like signature appears only inside a PHP comment. It is informational and is not treated as executable malware.',
 			'File matches a published SC backdoor plugin path (hyper-engine-kit).',
 			'File matches the published SC visible shim path observed by Sucuri.',
 			'Hidden dot-prefixed PHP file found directly in wp-content; this location is used by the SC first-stage loader.',

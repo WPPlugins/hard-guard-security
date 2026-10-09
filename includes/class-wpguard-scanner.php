@@ -947,6 +947,15 @@ final class WPGUARD_Scanner {
 		self::analyse_sc_persistence_content( $signature_content, $relative_lower, $rules, $first_offset );
 
 		/*
+		 * Detect concealed WordPress plugins and layered JavaScript loaders.
+		 * The JavaScript rule inspects actual inline HTML/script tokens, not PHP
+		 * strings, PHP comments, README files or source-code examples.
+		 */
+		if ( $is_php_code ) {
+			self::analyse_hidden_plugin_and_js_loader( $signature_content, $content, $rules, $first_offset );
+		}
+
+		/*
 		 * Run executable-code signatures only for PHP-capable files. Searching
 		 * raw logs, documentation, JSON or text assets previously caused code
 		 * examples to be reported as malware.
@@ -1347,6 +1356,78 @@ final class WPGUARD_Scanner {
 	 * untouched because persistence signatures may legitimately need to inspect
 	 * encoded payload strings.
 	 */
+
+	/**
+	 * Detect a plugin hiding its own entry in wp-admin and an obfuscated
+	 * JavaScript loader embedded in a PHP template/plugin. Neither rule
+	 * relies on attacker-controlled variable names or the plugin filename.
+	 *
+	 * @param array<int,array<string,mixed>> $rules
+	 */
+	private static function analyse_hidden_plugin_and_js_loader( string $signature_content, string $content, array &$rules, ?int &$first_offset ): void {
+		/*
+		 * Hiding the current plugin from all_plugins() is not necessarily a
+		 * compromise by itself. Keep this indicator at Suspicious severity.
+		 * PHP comments are blanked in $signature_content.
+		 */
+		if ( preg_match(
+			'/\badd_filter\s*\(\s*[\x27\x22]all_plugins[\x27\x22]\s*,.{0,1400}?\bunset\s*\(\s*\$[A-Za-z_][A-Za-z0-9_]*\s*\[\s*plugin_basename\s*\(\s*__FILE__\s*\)\s*\]\s*\)/is',
+			$signature_content,
+			$hide_match,
+			PREG_OFFSET_CAPTURE
+		) ) {
+			$rules[] = array(
+				'code'  => 'hidden_plugin_self_removal',
+				'label' => __( 'A plugin hides its own entry from the WordPress installed plugins list.', 'hard-guard-security' ),
+				'score' => 70,
+			);
+			$first_offset = self::earlier_offset( $first_offset, (int) $hide_match[0][1] );
+		}
+
+		/*
+		 * PHP code can contain inert snippets of JavaScript in comments or
+		 * strings. Only inspect T_INLINE_HTML tokens that are actually emitted
+		 * by PHP, and require multiple independent obfuscation indicators.
+		 */
+		if ( ! function_exists( 'token_get_all' ) ) {
+			return;
+		}
+
+		$offset = 0;
+		try {
+			foreach ( token_get_all( $content ) as $token ) {
+				$text = is_array( $token ) ? (string) $token[1] : (string) $token;
+				$type = is_array( $token ) ? (int) $token[0] : null;
+				if ( T_INLINE_HTML === $type && preg_match_all( '~<script\b[^>]*>.*?</script\s*>~is', $text, $blocks, PREG_OFFSET_CAPTURE ) ) {
+					foreach ( $blocks[0] as $block ) {
+						$script = (string) $block[0];
+						if ( strlen( $script ) > 131072 ) {
+							continue;
+						}
+						if (
+							preg_match( '/\[(?:\s*\d{1,3}\s*,){64,}\s*\d{1,3}\s*\]/', $script )
+							&& preg_match( '/\bString\s*\.\s*fromCharCode\s*\(/i', $script )
+							&& preg_match( '/\batob\s*\(/i', $script )
+							&& preg_match( '/\bnew\s+Function\s*\(/i', $script )
+							&& preg_match( '/\bString\s*\.\s*fromCharCode\s*\([^)]{0,250}\^/i', $script )
+						) {
+							$rules[] = array(
+								'code'  => 'obfuscated_inline_js_loader',
+								'label' => __( 'Inline JavaScript decodes a large numeric payload using XOR and Base64, then executes it with new Function().', 'hard-guard-security' ),
+								'score' => 100,
+							);
+							$first_offset = self::earlier_offset( $first_offset, $offset + (int) $block[1] );
+							break;
+						}
+					}
+				}
+				$offset += strlen( $text );
+			}
+		} catch ( Throwable $exception ) {
+			return;
+		}
+	}
+
 	private static function php_without_comments( string $content ): string {
 		if ( ! function_exists( 'token_get_all' ) ) {
 			return $content;
@@ -1553,6 +1634,10 @@ final class WPGUARD_Scanner {
 				return __( 'Request-controlled data appears to be evaluated as PHP code.', 'hard-guard-security' );
 			case 'php_hidden_in_static_file':
 				return __( 'PHP code marker found inside a static or media file.', 'hard-guard-security' );
+			case 'hidden_plugin_self_removal':
+				return __( 'A plugin hides its own entry from the WordPress installed plugins list.', 'hard-guard-security' );
+			case 'obfuscated_inline_js_loader':
+				return __( 'Inline JavaScript decodes a large numeric payload using XOR and Base64, then executes it with new Function().', 'hard-guard-security' );
 			case 'comment_only_signature_reference':
 				return __( 'A malware-like signature appears only inside a PHP comment. It is informational and is not treated as executable malware.', 'hard-guard-security' );
 			case 'sc_observed_backdoor_plugin_path':
@@ -1651,6 +1736,8 @@ final class WPGUARD_Scanner {
 			'request_callback_execution',
 			'request_code_evaluation',
 			'php_hidden_in_static_file',
+			'hidden_plugin_self_removal',
+			'obfuscated_inline_js_loader',
 			'comment_only_signature_reference',
 			'sc_observed_backdoor_plugin_path',
 			'sc_observed_shim_path',
@@ -1694,6 +1781,8 @@ final class WPGUARD_Scanner {
 			'Request data appears to select a callback executed through call_user_func().',
 			'Request-controlled data appears to be evaluated as PHP code.',
 			'PHP code marker found inside a static or media file.',
+			'A plugin hides its own entry from the WordPress installed plugins list.',
+			'Inline JavaScript decodes a large numeric payload using XOR and Base64, then executes it with new Function().',
 			'A malware-like signature appears only inside a PHP comment. It is informational and is not treated as executable malware.',
 			'File matches a published SC backdoor plugin path (hyper-engine-kit).',
 			'File matches the published SC visible shim path observed by Sucuri.',

@@ -81,7 +81,9 @@ final class WPGUARD_Database_Scanner {
 			$last_seen = max( $last_seen, (int) $record['id'] );
 			$db['rows_scanned'] = max( 0, (int) ( $db['rows_scanned'] ?? 0 ) ) + 1;
 			$analysis = self::analyse_record( $record );
-			if ( (int) ( $analysis['score'] ?? 0 ) < 50 || empty( $analysis['rules'] ) ) {
+			// Preserve a low-severity, name-only SC prefix observation in the
+			// report; other low-scoring records keep the existing 50-point cutoff.
+			if ( empty( $analysis['rules'] ) || ( (int) ( $analysis['score'] ?? 0 ) < 50 && ! self::is_sc_prefix_only_finding( $analysis ) ) ) {
 				continue;
 			}
 			if ( self::findings_count( (int) $scan->id ) >= self::MAX_FINDINGS ) {
@@ -284,10 +286,48 @@ final class WPGUARD_Database_Scanner {
 		$key_lower = strtolower( $key );
 
 		if ( 'options' === $target && preg_match( '/^(?:sc_|_transient_sc_|_transient_timeout_sc_)/i', $key ) ) {
+			// Generic sc_* prefixes are also used by legitimate plugins. Reserve
+			// the existing High rating for exact, previously observed SC artifacts.
+			$known_sc_artifacts = array(
+				'sc_own_rec',
+				'sc_own_manifest',
+				'sc_init_src_ts',
+				'sc_initialized',
+				'sc_last_fetch_ts',
+				'sc_scrub_ts',
+				'sc_oc_dat_ok',
+				'sc_sync_bk',
+				'sc_persist_manifest',
+				'sc_last_rpc',
+				'sc_c2_cache',
+				'sc_last_c2',
+				'sc_payload_persistent',
+				'sc_last_heal_ts',
+				'sc_js_printed_ts',
+				'sc_last_recovery_check',
+				'sc_sw_ep_hits',
+				'sc_sw_ep_last',
+				'sc_lb_mode',
+				'sc_sw_had',
+				'sc_sw_last_url',
+				'_transient_sc_recover_check',
+				'_transient_timeout_sc_recover_check',
+				'_transient_sc_payload_t',
+				'_transient_timeout_sc_payload_t',
+				'_transient_sc_heal_scan',
+				'_transient_timeout_sc_heal_scan',
+				'_transient_sc_spread_interval',
+				'_transient_timeout_sc_spread_interval',
+				'_transient_sc_guard',
+				'_transient_timeout_sc_guard',
+			);
+			$known_artifact = in_array( $key_lower, $known_sc_artifacts, true );
 			$rules[] = array(
 				'code'  => 'db_sc_control_option_name',
-				'label' => __( 'The option name matches the sc_* control/transient pattern used by the SC self-healing WordPress backdoor.', 'hard-guard-security' ),
-				'score' => 90,
+				'label' => $known_artifact
+					? __( 'The option name matches a known SC self-healing backdoor control/transient artifact.', 'hard-guard-security' )
+					: __( 'The option name has an sc_* prefix; the name alone does not confirm malware.', 'hard-guard-security' ),
+				'score' => $known_artifact ? 90 : 10,
 			);
 			$first_offset = self::earlier_offset( $first_offset, 0 );
 		}
@@ -718,6 +758,20 @@ final class WPGUARD_Database_Scanner {
 			$score += (int) ceil( $scores[ $i ] * 0.30 );
 		}
 		return min( 150, $score );
+	}
+
+	/**
+	 * A prefix-only finding is informational, but still deserves an entry in
+	 * the scan report. Other low-scoring heuristics remain unreported.
+	 *
+	 * @param array<string,mixed> $analysis
+	 */
+	private static function is_sc_prefix_only_finding( array $analysis ): bool {
+		$rules = isset( $analysis['rules'] ) && is_array( $analysis['rules'] ) ? $analysis['rules'] : array();
+		return 1 === count( $rules )
+			&& 'db_sc_control_option_name' === (string) ( $rules[0]['code'] ?? '' )
+			&& 10 === (int) ( $rules[0]['score'] ?? 0 )
+			&& 10 === (int) ( $analysis['score'] ?? 0 );
 	}
 
 	/** @param array<string,mixed> $record */

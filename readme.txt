@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.8
+Stable tag: 1.18.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -206,6 +206,17 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.10 =
+* Database scanner: generic `sc_*` option names without additional suspicious indicators are now reported as Low (score 10), not High.
+* Exact, previously observed SC persistence option names and content-based malware detections retain their existing severity.
+* The database findings summary now displays Low findings alongside higher severities.
+
+= 1.18.9 =
+* Malware Scanner: added a Suspicious-level heuristic for WordPress plugins that hide their own entry from the installed Plugins list using the `all_plugins` filter and `plugin_basename( __FILE__ )`.
+* Malware Scanner: added a Critical-level heuristic for obfuscated inline JavaScript loaders combining large numeric arrays, XOR character decoding, Base64 (`atob()`), and dynamic execution (`new Function()`).
+* The JavaScript detection inspects inline script blocks emitted by PHP and avoids matching inert examples in PHP comments or string literals, reducing false positives.
+* Both new rules identify suspicious behavior without relying on a specific malicious plugin filename or file hash.
+
 = 1.18.8 =
 * Added Tools > Plugins file integrity directly below File Integrity.
 * Verifies installed WordPress.org plugins against official exact-version checksum manifests from downloads.wordpress.org/plugin-checksums/.

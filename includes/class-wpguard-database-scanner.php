@@ -219,6 +219,8 @@ final class WPGUARD_Database_Scanner {
 		$rules = array();
 		$first_offset = null;
 		self::analyse_sc_persistence_iocs( $value, $rules, $first_offset, $record );
+		self::analyse_wordpress_persistence_options( $value, $rules, $first_offset, $record );
+
 		if ( '' === $value ) {
 			$rules = self::deduplicate_rules( $rules );
 			return array( 'score' => self::aggregate_score( $rules ), 'rules' => $rules, 'excerpt' => '' );
@@ -269,6 +271,84 @@ final class WPGUARD_Database_Scanner {
 			'rules'   => $rules,
 			'excerpt' => $score >= 50 ? self::safe_excerpt( $value, null === $first_offset ? 0 : $first_offset, $record ) : '',
 		);
+	}
+
+	/**
+	 * WordPress-native backdoor state; independent of one fixed random option key.
+	 * Operates on strings only (never unserialize unknown database values).
+	 *
+	 * @param array<int,array<string,mixed>> $rules
+	 * @param array<string,mixed> $record
+	 */
+	private static function analyse_wordpress_persistence_options( string $value, array &$rules, ?int &$first_offset, array $record ): void {
+		if ( 'options' !== (string) ( $record['target'] ?? '' ) ) {
+			return;
+		}
+		$key = (string) ( $record['key'] ?? '' );
+		// Serialized manifests with multiple generated PHP replicas and injected
+		// loader locations are more specific than cache or backup option names.
+		if ( preg_match( '/wp-content\/(?:themes|plugins|mu-plugins|uploads)\/[^"\r\n;]{0,250}\/wp-[a-f0-9]{5,16}\.php/i', $value, $m, PREG_OFFSET_CAPTURE )
+			&& preg_match( '/(?:s:\d+:"(?:droppers|plugincopy|theme|mu)"|"host";s:\d+:"|@include_once)/i', $value )
+			&& substr_count( $value, '.php' ) >= 3 ) {
+			$rules[] = array( 'code' => 'db_php_replication_manifest', 'label' => __( 'WordPress option stores locations of multiple randomly named PHP backdoor copies and loaders.', 'hard-guard-security' ), 'score' => 125 );
+			$first_offset = self::earlier_offset( $first_offset, (int) $m[0][1] );
+		}
+	}
+
+	/**
+	 * Run small, read-only critical security checks with EVERY scan. The optional
+	 * full database scan is still needed to inspect all options and post content.
+	 * These findings use the existing database-findings table and UI.
+	 */
+	public static function audit_security_posture( int $scan_id ): void {
+		global $wpdb;
+		$role = (string) get_option( 'default_role', 'subscriber' );
+		$registration = (bool) get_option( 'users_can_register', false );
+		if ( 'administrator' === strtolower( trim( $role ) ) ) {
+			$score = $registration ? 130 : 95;
+			self::add_finding( $scan_id, array(
+				'target' => 'options', 'table' => $wpdb->options, 'id' => 0,
+				'column' => 'option_value', 'key' => 'default_role', 'value' => $role,
+				'context' => array( 'registration_enabled' => $registration ? 1 : 0 ),
+			), array(
+				'score' => $score,
+				'rules' => array( array(
+					'code' => $registration ? 'db_open_admin_registration' : 'db_default_administrator_role',
+					'label' => $registration
+						? __( 'Public registration is enabled with administrator as the default role.', 'hard-guard-security' )
+						: __( 'New WordPress accounts are configured to become administrators.', 'hard-guard-security' ),
+					'score' => $score,
+				) ),
+				'excerpt' => 'default_role = administrator',
+			) );
+		}
+
+		// Wordfence stores scan_exclude in its separate wfconfig table.
+		// Verify the table exists before querying. A missing Wordfence is normal.
+		$wf_table = $wpdb->prefix . 'wfconfig';
+		$present = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $wf_table ) ) );
+		if ( $present !== $wf_table ) {
+			return;
+		}
+		$excludes = $wpdb->get_var( $wpdb->prepare( 'SELECT val FROM %i WHERE name = %s LIMIT 1', $wf_table, 'scan_exclude' ) );
+		if ( ! is_string( $excludes ) || '' === $excludes ) {
+			return;
+		}
+		if ( preg_match( '#(?:^|[\r\n])\s*wp-content/(?:mu-)?plugins/\*\s*(?:[\r\n]|$)#i', $excludes ) ) {
+			self::add_finding( $scan_id, array(
+				'target' => 'wordfence_config', 'table' => $wf_table, 'id' => 0,
+				'column' => 'val', 'key' => 'scan_exclude', 'value' => $excludes,
+				'context' => array( 'source' => 'wordfence' ),
+			), array(
+				'score' => 120,
+				'rules' => array( array(
+					'code' => 'db_wordfence_broad_plugin_exclusions',
+					'label' => __( 'Wordfence excludes entire plugin or must-use plugin directories from malware scanning.', 'hard-guard-security' ),
+					'score' => 120,
+				) ),
+				'excerpt' => 'scan_exclude: wp-content/(mu-)plugins/*',
+			) );
+		}
 	}
 
 	/**

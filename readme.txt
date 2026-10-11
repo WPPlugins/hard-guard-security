@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.10
+Stable tag: 1.18.11
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -206,6 +206,13 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.11 =
+* Added non-executing WordPress-specific persistence heuristics for stealth administrators, repeated backdoor deployment, secret REST management routes, hidden include loaders, and Wordfence tampering.
+* Every completed malware scan now checks default administrator registration and broad Wordfence scan exclusions even when the optional database content scan is disabled.
+* Detects dangerous uploads/.htaccess directives during normal file scanning even when the optional 24-hour .htaccess monitor is switched off; new installations enable that monitor by default.
+* Recognises multi-file PHP persistence manifests stored in WordPress options, with no deserialization of unknown database content.
+* Correlates local random-name PHP loaders with malicious sibling files, without executing them.
+
 = 1.18.10 =
 * Database scanner: generic `sc_*` option names without additional suspicious indicators are now reported as Low (score 10), not High.
 * Exact, previously observed SC persistence option names and content-based malware detections retain their existing severity.

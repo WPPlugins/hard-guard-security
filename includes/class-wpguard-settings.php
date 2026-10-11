@@ -121,7 +121,7 @@ final class WPGUARD_Settings {
 			'tweak_disable_php_themes'          => 0,
 			'server_rules_integrity_autoheal' => 0,
 			'upload_directory_shield'             => 0,
-			'suspicious_htaccess_scanner'         => 0,
+			'suspicious_htaccess_scanner'         => 1, // New installations: detect unsafe server rules by default.
 			'ssl_force_https'                  => 0, // Backward-compatible mirror of ssl_redirect_method.
 			'ssl_redirect_method'               => 'none',
 			'ssl_fix_mixed_content'             => 0,

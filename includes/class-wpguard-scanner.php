@@ -909,9 +909,10 @@ final class WPGUARD_Scanner {
 			if ( is_string( $content ) ) {
 				$analysis = self::analyse_content( $content, (string) $row->relative_path );
 				$rules = array_merge( $rules, $analysis['rules'] );
+				$rules = array_merge( $rules, self::linked_backdoor_loader_rules( $content, $absolute, $analysis['rules'] ) );
 				$excerpt = $analysis['excerpt'];
 				$line = $analysis['line'];
-				if ( self::is_htaccess_path( $relative_lower ) && WPGUARD_Settings::get( 'suspicious_htaccess_scanner' ) && class_exists( 'WPGUARD_Server_Rules_Guard', false ) ) {
+				if ( self::is_htaccess_path( $relative_lower ) && ( WPGUARD_Settings::get( 'suspicious_htaccess_scanner' ) || self::is_upload_path( $relative_lower ) ) && class_exists( 'WPGUARD_Server_Rules_Guard', false ) ) {
 					$htaccess_analysis = WPGUARD_Server_Rules_Guard::analyse_htaccess_content( $content, (string) $row->relative_path );
 					$rules = array_merge( $rules, $htaccess_analysis['rules'] );
 					if ( ! empty( $htaccess_analysis['rules'] ) ) {
@@ -930,6 +931,52 @@ final class WPGUARD_Scanner {
 		$wpdb->update( self::scan_files_table(), array( 'status' => 'scanned', 'actual_hash' => $hash ), array( 'id' => (int) $row->id ) );
 	}
 
+	/**
+	 * Correlate a loader with a sibling executable backdoor without executing it.
+	 * Only already-identified executable loaders are followed; filenames are
+	 * tightly constrained and the target must be a readable regular sibling file.
+	 *
+	 * @param array<int,array<string,mixed>> $source_rules
+	 * @return array<int,array<string,mixed>>
+	 */
+	private static function linked_backdoor_loader_rules( string $source, string $absolute, array $source_rules ): array {
+		$has_loader = false;
+		foreach ( $source_rules as $rule ) {
+			if ( 'unusual_wordpress_php_loader' === (string) ( $rule['code'] ?? '' ) ) {
+				$has_loader = true;
+				break;
+			}
+		}
+		if ( ! $has_loader || ! preg_match_all( '/[\'\"]\/(wp-[a-f0-9]{5,16}\.php)[\'\"]/i', $source, $matches ) ) {
+			return array();
+		}
+		foreach ( array_unique( $matches[1] ) as $filename ) {
+			$target = dirname( $absolute ) . '/' . $filename;
+			if ( is_link( $target ) || ! is_file( $target ) || ! is_readable( $target ) ) {
+				continue;
+			}
+			$size = @filesize( $target ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( false === $size || $size > 512 * 1024 ) {
+				continue;
+			}
+			$body = @file_get_contents( $target ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( ! is_string( $body ) ) {
+				continue;
+			}
+			$result = WPGUARD_Behavioural_Heuristics::analyse( $body, $filename );
+			foreach ( $result['rules'] as $rule ) {
+				if ( (int) ( $rule['score'] ?? 0 ) >= 100 ) {
+					return array( array(
+						'code' => 'loader_references_detected_backdoor',
+						'label' => __( 'This PHP loader includes a sibling file with confirmed high-confidence backdoor behaviour.', 'hard-guard-security' ),
+						'score' => 110,
+					) );
+				}
+			}
+		}
+		return array();
+	}
+
 	/** @return array{rules:array<int,array<string,mixed>>,excerpt:string,line:int} */
 	private static function analyse_content( string $content, string $relative_path ): array {
 		$rules = array();
@@ -937,6 +984,16 @@ final class WPGUARD_Scanner {
 		$relative_lower = strtolower( $relative_path );
 		$is_php_code = self::is_code_extension( $relative_lower );
 		$signature_content = $is_php_code ? self::php_without_comments( $content ) : $content;
+
+		// Additional WordPress-specific, read-only persistence heuristics.
+		if ( $is_php_code ) {
+			$behaviour = WPGUARD_Behavioural_Heuristics::analyse( $content, $relative_path );
+			$rules = array_merge( $rules, $behaviour['rules'] );
+			if ( null !== $behaviour['offset'] ) {
+				$first_offset = (int) $behaviour['offset'];
+			}
+		}
+
 
 		/*
 		 * Content-level persistence signatures must evaluate executable/configuration
@@ -1612,6 +1669,32 @@ final class WPGUARD_Scanner {
 	 */
 	public static function finding_rule_label( string $code, string $stored_label = '' ): string {
 		switch ( sanitize_key( $code ) ) {
+			case 'hidden_admin_persistence':
+				return __( 'Creates privileged WordPress users while hiding accounts from user lists.', 'hard-guard-security' );
+			case 'admin_account_resurrection':
+				return __( 'User deletion hooks can recreate an administrator account.', 'hard-guard-security' );
+			case 'secret_rest_admin_control':
+				return __( 'Secret-authenticated REST routes can create or modify WordPress administrators.', 'hard-guard-security' );
+			case 'self_replicating_wp_backdoor':
+				return __( 'PHP reads its own source and deploys copies to WordPress directories.', 'hard-guard-security' );
+			case 'wordpress_loader_injection':
+				return __( 'Self-copying code can append PHP loaders to other WordPress components.', 'hard-guard-security' );
+			case 'wordpress_admin_registration_backdoor':
+				return __( 'Code enables administrator as the default role alongside an access mechanism.', 'hard-guard-security' );
+			case 'wordpress_admin_registration_change':
+				return __( 'Code changes the default role of new WordPress users to administrator.', 'hard-guard-security' );
+			case 'wordfence_exclusion_tampering':
+				return __( 'Direct database writes add broad Wordfence scan exclusions for plugin directories.', 'hard-guard-security' );
+			case 'security_scanner_exclusion_change':
+				return __( 'Code prepares broad plugin-directory scanning exclusions.', 'hard-guard-security' );
+			case 'plugin_concealment_with_backdoor':
+				return __( 'Code hides plugin entries while implementing privileged-access mechanisms.', 'hard-guard-security' );
+			case 'unusual_wordpress_php_loader':
+				return __( 'PHP file loads a randomly named local wp-*.php file.', 'hard-guard-security' );
+			case 'loader_references_detected_backdoor':
+				return __( 'This PHP loader includes a sibling file with confirmed high-confidence backdoor behaviour.', 'hard-guard-security' );
+			case 'security_ui_concealment':
+				return __( 'Admin JavaScript conceals Wordfence scan exclusions from the settings form.', 'hard-guard-security' );
 			case 'unexpected_executable_core_file':
 				return __( 'Unexpected executable file in a WordPress core directory.', 'hard-guard-security' );
 			case 'php_in_uploads':
@@ -1933,6 +2016,7 @@ final class WPGUARD_Scanner {
 		if ( ! $scan || 'running' !== (string) $scan->status ) {
 			return;
 		}
+		WPGUARD_Database_Scanner::audit_security_posture( $scan_id );
 		$wpdb->update( self::scans_table(), array( 'status' => 'completed', 'stage' => 'completed', 'processed_files' => (int) $scan->total_files, 'current_file' => '', 'finished_at' => current_time( 'mysql', true ) ), array( 'id' => $scan_id ) );
 		$scan = self::get_scan( $scan_id );
 		$automatic = self::is_automatic_scan( $scan );
@@ -2153,7 +2237,7 @@ final class WPGUARD_Scanner {
 		if ( self::is_sc_persistence_candidate_path( $relative ) ) {
 			return $size <= $max_bytes;
 		}
-		if ( self::is_htaccess_path( $relative ) && WPGUARD_Settings::get( 'suspicious_htaccess_scanner' ) ) {
+		if ( self::is_htaccess_path( $relative ) && ( WPGUARD_Settings::get( 'suspicious_htaccess_scanner' ) || self::is_upload_path( $relative ) ) ) {
 			return $size <= 65536;
 		}
 		if ( self::is_core_directory_path( $relative ) ) {

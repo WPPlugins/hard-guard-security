@@ -1,3 +1,11 @@
+= 1.18.11 =
+* WordPress-aware malware heuristics detect hidden administrator persistence, self-replicating PHP, secret WordPress REST access, plugin loader injection, Wordfence scan exclusion tampering and concealed Wordfence settings.
+* Parent PHP loaders are promoted to critical findings when their referenced local siblings contain high-confidence backdoor behavior.
+* Read-only database posture checks run with every completed scan: privileged default registration and wide Wordfence scan exclusions.
+* Optional full database scans can additionally detect serialized multi-file backdoor manifests without deserializing unknown input.
+* All ordinary scans inspect uploads/.htaccess for unsafe PHP handler settings, regardless of the separate daily monitor toggle.
+* New installations enable the existing suspicious .htaccess monitor by default; existing site preferences remain intact.
+
 = 1.18.10 =
 * Database scanner: a generic `sc_*` option name without other indicators is now a Low (score 10) finding instead of an automatic High warning.
 * Exact SC-family artifacts known from confirmed incidents and content-based indicators retain their prior ratings.

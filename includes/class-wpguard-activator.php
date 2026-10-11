@@ -41,6 +41,27 @@ final class WPGUARD_Activator {
 	public static function activate_site(): void {
 		global $wpdb;
 		$previous_plugin_version = (string) get_option( 'wpguard_db_version', '' );
+
+		/*
+		 * Versions 1.18.12 and 1.18.14 are maintenance-only patches on top of
+		 * 1.18.11; they make no database/schema changes. Avoid repeating dbDelta,
+		 * file-system rule writes and other migration actions merely because the
+		 * plugin version changed. This also covers a reactivation of 1.18.14.
+		 *
+		 * Preserve a full installation/migration path for fresh installations,
+		 * older versions and sites without the current scanner schema/settings.
+		 */
+		if (
+			in_array( $previous_plugin_version, array( '1.18.11', '1.18.12', '1.18.14' ), true )
+			&& (int) get_option( self::SCANNER_SCHEMA_OPTION, 0 ) >= self::SCANNER_SCHEMA_VERSION
+			&& is_array( get_option( WPGUARD_Settings::OPTION, false ) )
+		) {
+			update_option( 'wpguard_db_version', WPGUARD_VERSION, false );
+			// Restore runtime protections and scheduled jobs even after a manual reactivation.
+			self::restore_activation_runtime();
+			return;
+		}
+
 		$include = WPGUARD_Filesystem::admin_path( 'includes/upgrade.php' );
 		if ( '' === $include || ! is_readable( $include ) ) {
 			throw new RuntimeException( 'Hard Guard Security could not locate the WordPress database upgrade API.' );
@@ -351,6 +372,14 @@ final class WPGUARD_Activator {
 		self::seed_alert_rules();
 		self::migrate_events_batch( 1000 );
 		update_option( 'wpguard_db_version', WPGUARD_VERSION, false );
+		self::restore_activation_runtime();
+	}
+
+	/**
+	 * Restore security rules and recurring tasks on activation without re-running
+	 * schema migrations. This is also used for maintenance-only updates.
+	 */
+	private static function restore_activation_runtime(): void {
 		update_option( 'wpguard_flush_rewrite', 1, false );
 
 		if ( ! is_multisite() || is_main_site() ) {

@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.12
+Stable tag: 1.18.14
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -206,7 +206,13 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.14 =
+* Maintenance release based on the repaired 1.18.12 package, without new scanning features or database schema changes.
+* Keeps the existing activation protections and recognises a reactivation of 1.18.14 as a maintenance update.
+* Locally prepared build, not an official upstream release.
+
 = 1.18.12 =
+* Maintenance hotfix: skip redundant full database upgrades when moving from a complete 1.18.11 installation (no schema changes).
 * Local maintenance build based on the corrected 1.18.11 v2 package; not an official upstream release.
 * Includes the previously missing behavioural heuristics class and the relative PHP loader detection fix.
 * Updated the plugin version and stable tag to 1.18.12 without adding new scanning features.

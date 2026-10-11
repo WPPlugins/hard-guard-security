@@ -1,4 +1,11 @@
+= 1.18.14 =
+* Maintenance version based on the repaired 1.18.12 package; no new malware-scanning features or database schema changes.
+* Retains the behavioural heuristics module, PHP sibling-loader detection and activation migration safeguards.
+* Allows reactivation of version 1.18.14 without re-running redundant database migrations on an already configured installation.
+* Local corrected build; not an official upstream release.
+
 = 1.18.12 =
+* Maintenance hotfix: prevent re-running full database migrations for complete 1.18.11 installations where no schema update is required.
 * Local maintenance build based on the corrected 1.18.11 v2 package; not an official upstream release.
 * Includes the restored behavioural heuristics module and correction for bare relative PHP sibling loader paths.
 * Bumped plugin metadata and version constant to 1.18.12. No further scanner feature changes.

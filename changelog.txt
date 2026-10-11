@@ -1,4 +1,10 @@
+= 1.18.12 =
+* Local maintenance build based on the corrected 1.18.11 v2 package; not an official upstream release.
+* Includes the restored behavioural heuristics module and correction for bare relative PHP sibling loader paths.
+* Bumped plugin metadata and version constant to 1.18.12. No further scanner feature changes.
+
 = 1.18.11 =
+* Local repair of the supplied 1.18.11 ZIP (not an official upstream release): restored the missing behavioural-heuristics module required for activation and scanning. These conservative local signatures should be independently reviewed and tested before production use.
 * WordPress-aware malware heuristics detect hidden administrator persistence, self-replicating PHP, secret WordPress REST access, plugin loader injection, Wordfence scan exclusion tampering and concealed Wordfence settings.
 * Parent PHP loaders are promoted to critical findings when their referenced local siblings contain high-confidence backdoor behavior.
 * Read-only database posture checks run with every completed scan: privileged default registration and wide Wordfence scan exclusions.

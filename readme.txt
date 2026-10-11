@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.11
+Stable tag: 1.18.12
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -206,6 +206,11 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.12 =
+* Local maintenance build based on the corrected 1.18.11 v2 package; not an official upstream release.
+* Includes the previously missing behavioural heuristics class and the relative PHP loader detection fix.
+* Updated the plugin version and stable tag to 1.18.12 without adding new scanning features.
+
 = 1.18.11 =
 * Added non-executing WordPress-specific persistence heuristics for stealth administrators, repeated backdoor deployment, secret REST management routes, hidden include loaders, and Wordfence tampering.
 * Every completed malware scan now checks default administrator registration and broad Wordfence scan exclusions even when the optional database content scan is disabled.

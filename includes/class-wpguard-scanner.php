@@ -947,7 +947,7 @@ final class WPGUARD_Scanner {
 				break;
 			}
 		}
-		if ( ! $has_loader || ! preg_match_all( '/[\'\"]\/(wp-[a-f0-9]{5,16}\.php)[\'\"]/i', $source, $matches ) ) {
+		if ( ! $has_loader || ! preg_match_all( '/[\'\"]\/?(wp-[a-f0-9]{5,16}\.php)[\'\"]/i', $source, $matches ) ) {
 			return array();
 		}
 		foreach ( array_unique( $matches[1] ) as $filename ) {

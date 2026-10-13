@@ -393,6 +393,9 @@ final class WPGUARD_Admin {
 					<?php $this->checkbox( 'notify_blacklist_block', __( 'An address from the blacklist is blocked', 'hard-guard-security' ), $s ); ?>
 					<?php $this->checkbox( 'notify_login_failed', __( 'Any individual login attempt fails (can create many emails)', 'hard-guard-security' ), $s ); ?>
 					<?php $this->checkbox( 'notify_admin_login', __( 'An administrator successfully signs in', 'hard-guard-security' ), $s ); ?>
+					<?php $this->checkbox( 'notify_new_admin', __( 'A new administrator is created or administrator privileges are granted', 'hard-guard-security' ), $s ); ?>
+					<?php $this->checkbox( 'notify_db_admin_changes', __( 'Check new admin in phpMyAdmin', 'hard-guard-security' ), $s ); ?>
+					<p class="description"><?php esc_html_e( 'Checks the WordPress database for newly detected administrator privileges approximately every 5 minutes, including changes made using phpMyAdmin or SQL outside WordPress. Uses WP-Cron (traffic-dependent); logs detections and emails only when notifications are enabled. The source, actor and IP of direct database edits cannot be determined.', 'hard-guard-security' ); ?></p>
 					<?php $this->checkbox( 'notify_twofa_failed', __( 'A 2FA challenge fails or is blocked', 'hard-guard-security' ), $s ); ?>
 					<?php $this->checkbox( 'notify_twofa_recovery', __( 'A 2FA recovery code is used', 'hard-guard-security' ), $s ); ?>
 				</div>
@@ -1222,6 +1225,7 @@ Result: https://example.com/secure-login/', 'hard-guard-security' ) ); ?></code>
 					<li><?php esc_html_e( 'Blacklisted address blocked.', 'hard-guard-security' ); ?></li>
 					<li><?php esc_html_e( 'Every failed login — potentially high email volume.', 'hard-guard-security' ); ?></li>
 					<li><?php esc_html_e( 'Administrator signed in successfully.', 'hard-guard-security' ); ?></li>
+					<li><?php esc_html_e( 'An administrator account was created or administrator privileges were granted to a user.', 'hard-guard-security' ); ?></li>
 					<li><?php esc_html_e( '2FA failed or was blocked.', 'hard-guard-security' ); ?></li>
 					<li><?php esc_html_e( 'A recovery code was used.', 'hard-guard-security' ); ?></li>
 				</ul>
@@ -2392,7 +2396,7 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 	private function sanitize_settings( array $input, array $old, bool $import = false, array &$errors = array() ): array {
 		$out = wp_parse_args( $old, WPGUARD_Settings::defaults() );
 		unset( $out['notification_language'] );
-		$checkboxes = array( 'enabled', 'ip_wide_protection', 'block_login_page_during_lockout', 'custom_login_enabled', 'block_default_login', 'block_default_admin', 'turnstile_enabled', 'hide_generator', 'disable_feeds', 'remove_asset_versions', 'delete_data_on_uninstall', 'notifications_enabled', 'notify_lockout', 'notify_blacklist_block', 'notify_login_failed', 'notify_admin_login', 'notify_twofa_failed', 'notify_twofa_recovery', 'smtp_auth' );
+		$checkboxes = array( 'enabled', 'ip_wide_protection', 'block_login_page_during_lockout', 'custom_login_enabled', 'block_default_login', 'block_default_admin', 'turnstile_enabled', 'hide_generator', 'disable_feeds', 'remove_asset_versions', 'delete_data_on_uninstall', 'notifications_enabled', 'notify_lockout', 'notify_blacklist_block', 'notify_login_failed', 'notify_admin_login', 'notify_new_admin', 'notify_db_admin_changes', 'notify_twofa_failed', 'notify_twofa_recovery', 'smtp_auth' );
 		foreach ( $checkboxes as $key ) {
 			if ( ! $import || array_key_exists( $key, $input ) ) {
 				$out[ $key ] = WPGUARD_Settings::bool( $input[ $key ] ?? 0 );

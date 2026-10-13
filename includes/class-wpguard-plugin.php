@@ -38,6 +38,9 @@ final class WPGUARD_Plugin {
 		WPGUARD_Antispam::instance()->hooks();
 		( new WPGUARD_Geo_Access() )->hooks();
 		WPGUARD_Audit::instance()->hooks();
+		WPGUARD_Notifications::hooks();
+		WPGUARD_DB_Admin_Monitor::hooks();
+		WPGUARD_DB_Admin_Monitor::sync_schedule();
 		if ( class_exists( 'WPGUARD_Live_Traffic' ) ) {
 			WPGUARD_Live_Traffic::instance()->hooks();
 		}

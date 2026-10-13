@@ -63,6 +63,7 @@ final class WPGUARD_Event_Registry {
 			'user_deleted'               => self::event( 'users', 'high', 'delete', 'success', __( 'User account deleted', 'hard-guard-security' ), 'user' ),
 			'user_role_changed'          => self::event( 'users', 'high', 'change_role', 'success', __( 'User role changed', 'hard-guard-security' ), 'user' ),
 			'admin_granted'              => self::event( 'users', 'critical', 'grant_administrator', 'success', __( 'Administrator privileges granted', 'hard-guard-security' ), 'user' ),
+			'admin_db_change_detected'   => self::event( 'users', 'critical', 'detect_administrator', 'unknown', __( 'Administrator detected by database monitor', 'hard-guard-security' ), 'user' ),
 			'admin_revoked'              => self::event( 'users', 'critical', 'revoke_administrator', 'success', __( 'Administrator privileges revoked', 'hard-guard-security' ), 'user' ),
 			'user_email_changed'         => self::event( 'users', 'high', 'change_email', 'success', __( 'User email address changed', 'hard-guard-security' ), 'user' ),
 			'user_password_changed'      => self::event( 'users', 'high', 'change_password', 'success', __( 'User password changed', 'hard-guard-security' ), 'user' ),

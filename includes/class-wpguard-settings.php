@@ -86,6 +86,8 @@ final class WPGUARD_Settings {
 			'notify_blacklist_block'     => 1,
 			'notify_login_failed'        => 0,
 			'notify_admin_login'         => 0,
+			'notify_new_admin'          => 1,
+			'notify_db_admin_changes'    => 0,
 			'notify_twofa_failed'        => 1,
 			'notify_twofa_recovery'      => 1,
 			'mail_transport'             => 'native',

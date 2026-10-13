@@ -1,3 +1,16 @@
+= 1.18.14.5 =
+* Adds an opt-in Settings > Email notifications choice: "Check new admin in phpMyAdmin".
+* Every five minutes (WP-Cron, traffic dependent), checks administrator capabilities directly in wp_usermeta without using stale WordPress caches. Detects new administrator assignments made through phpMyAdmin or SQL outside WordPress.
+* Initializes a baseline on enable, records new detections as critical audit events and emails configured recipients when global email alerts are enabled. Existing administrators are not alerted on first enable.
+* Updates the baseline on normal WordPress user/role hooks to prevent duplicate emails from scheduled monitoring. Does not claim to identify who performed a direct database change.
+* Preserves all changes from 1.18.14.4. Local build, not upstream release.
+
+= 1.18.14.4 =
+* Adds an opt-in-per-event administrator creation/promotion notification (enabled when global email notifications are on).
+* Detects role grants to existing users and creation of new administrator accounts; captures target account and request actor details.
+* Notification triggers independently of Audit Log; preserves original logging and avoids duplicate email for creation/role assignment in the same request.
+* Preserves corrected ZIP structure, database-only scanner, and anonymous wp-admin blocking. Local build, not upstream release.
+
 = 1.18.14.3 =
 * Packaging-only hotfix: remove nested outdated plugin copy inside assets/ so the WordPress installer chooses the correct main PHP entry point and activation link.
 * Preserves anonymous wp-admin block and standalone database-only scanner from 1.18.14.2. Local build, not upstream release.

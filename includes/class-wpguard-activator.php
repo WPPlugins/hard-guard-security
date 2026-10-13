@@ -52,7 +52,7 @@ final class WPGUARD_Activator {
 		 * older versions and sites without the current scanner schema/settings.
 		 */
 		if (
-			in_array( $previous_plugin_version, array( '1.18.11', '1.18.12', '1.18.14', '1.18.14.1', '1.18.14.2' ), true )
+			in_array( $previous_plugin_version, array( '1.18.11', '1.18.12', '1.18.14', '1.18.14.1', '1.18.14.2', '1.18.14.3', '1.18.14.4' ), true )
 			&& (int) get_option( self::SCANNER_SCHEMA_OPTION, 0 ) >= self::SCANNER_SCHEMA_VERSION
 			&& is_array( get_option( WPGUARD_Settings::OPTION, false ) )
 		) {

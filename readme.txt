@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.14.3
+Stable tag: 1.18.14.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -206,6 +206,11 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.14.4 =
+* New Settings email alert for administrator account creation or granting administrator privileges to existing users.
+* Uses the existing recipients and mail transport, and works even when Audit Log is disabled. De-duplicates creation/role-grant callbacks in one request.
+* Includes prior standalone Database Scan and anonymous wp-admin blocking fixes. Local patch, not an official upstream release.
+
 = 1.18.14.3 =
 * Packaging correction: removed an accidentally bundled second, outdated plugin source tree from assets/ to prevent incorrect activation links during ZIP installation. No scanner or login logic changes from 1.18.14.2.
 

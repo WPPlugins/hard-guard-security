@@ -194,6 +194,7 @@ function wpguard_uninstall_remove_managed_rules(): void {
  */
 function wpguard_uninstall_remove_runtime_artifacts(): void {
 	wp_clear_scheduled_hook( 'wpguard_daily_cleanup' );
+	wp_clear_scheduled_hook( 'wpguard_db_admin_monitor_check' );
 	wp_clear_scheduled_hook( 'wpguard_scanner_automatic_start' );
 	wp_clear_scheduled_hook( 'wpguard_scanner_automatic_step' );
 	wp_clear_scheduled_hook( 'wpguard_vulnerability_db_update' );

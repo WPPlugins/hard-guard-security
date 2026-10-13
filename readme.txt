@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.14
+Stable tag: 1.18.14.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -23,7 +23,7 @@ https://www.youtube.com/watch?v=CKiPjClNP9A
 
 * Progressive login lockouts by IP address, username, or both.
 * IPv4 and IPv6 whitelist, blacklist, CIDR, and hardened trusted-proxy client-IP resolution with explicit header selection.
-* Optional custom login URL with safety checks, rollback, and emergency recovery.
+* Optional custom login URL with safety checks, rollback, emergency recovery, and 404 blocking for unauthenticated wp-admin pages.
 
 = Two-Factor Authentication (2FA) =
 
@@ -206,6 +206,19 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.14.3 =
+* Packaging correction: removed an accidentally bundled second, outdated plugin source tree from assets/ to prevent incorrect activation links during ZIP installation. No scanner or login logic changes from 1.18.14.2.
+
+= 1.18.14.2 =
+* Added a standalone read-only Database Scan that scans wp_options, wp_posts and wp_postmeta without indexing or analysing filesystem files.
+* Keeps Quick/Full Scan and their optional database checkbox. Full results, history, progress reporting and JSON export work for the new mode.
+* Local custom patch on top of 1.18.14.1; includes wp-admin anonymous 404 option. Not an official upstream release.
+
+= 1.18.14.1 =
+* Local custom patch: optional 404 response for anonymous wp-admin page requests, avoiding redirects that reveal the configured custom login path.
+* Leaves signed-in admin access, public admin-ajax/admin-post and WordPress script/style endpoints working.
+* Activates the new block only after the existing five-minute custom login URL safety test; imported settings never enable it automatically.
+
 = 1.18.14 =
 * Maintenance release based on the repaired 1.18.12 package, without new scanning features or database schema changes.
 * Keeps the existing activation protections and recognises a reactivation of 1.18.14 as a maintenance update.

@@ -84,6 +84,7 @@ final class WPGUARD_Admin {
 					'waitingForServer'  => __( 'Waiting for the server to create the scan…', 'hard-guard-security' ),
 					'quickScan'         => __( 'Quick Scan', 'hard-guard-security' ),
 					'fullScan'          => __( 'Full Scan', 'hard-guard-security' ),
+					'databaseScan'      => __( 'Database Scan', 'hard-guard-security' ),
 					'fullConfirm'       => __( 'A Full Scan can use substantial CPU and disk I/O. Start it now?', 'hard-guard-security' ),
 					'stopConfirm'       => __( 'Stop the current scan? Partial results will remain available.', 'hard-guard-security' ),
 					'ignoreConfirm'     => __( 'Ignore this exact SHA-256 hash in current and future scans? A changed file will be detected again.', 'hard-guard-security' ),
@@ -367,7 +368,9 @@ final class WPGUARD_Admin {
 					<?php $this->checkbox( 'custom_login_enabled', __( 'Enable a custom login URL', 'hard-guard-security' ), $s ); ?>
 					<label><?php esc_html_e( 'Login path', 'hard-guard-security' ); ?><div class="wpguard-url-field"><code><?php echo esc_html( trailingslashit( home_url() ) ); ?></code><input type="text" name="login_slug" value="<?php echo esc_attr( (string) $s['login_slug'] ); ?>"></div></label>
 					<?php $this->checkbox( 'block_default_login', __( 'Return 404 for direct wp-login.php requests after the safety test', 'hard-guard-security' ), $s ); ?>
-					<p class="description"><?php esc_html_e( 'Changing this section starts a five-minute safety test. wp-login.php remains available until the new URL is opened successfully.', 'hard-guard-security' ); ?></p>
+					<?php $this->checkbox( 'block_default_admin', __( 'Return 404 for unauthenticated wp-admin page requests after the safety test', 'hard-guard-security' ), $s ); ?>
+					<p class="description"><?php esc_html_e( 'Stops wp-admin from redirecting anonymous visitors and bots to your custom login URL. Signed-in users keep admin access; public AJAX, admin-post, and core script/style endpoints remain available.', 'hard-guard-security' ); ?></p>
+					<p class="description"><?php esc_html_e( 'Changing this section starts a five-minute safety test. Requested login and admin-path blocks are activated only after the new URL is opened successfully.', 'hard-guard-security' ); ?></p>
 				</div>
 
 				<div class="wpguard-panel">
@@ -1184,10 +1187,10 @@ Countries: PL, DE', 'hard-guard-security' ) ); ?></code></pre><p><?php esc_html_
 
 			<section id="wpguard-help-custom-login" class="wpguard-panel wpguard-help-section">
 				<h2><?php esc_html_e( 'Custom login URL', 'hard-guard-security' ); ?></h2>
-				<p><?php esc_html_e( 'Creates a friendly login path and can return HTTP 404 for direct requests to wp-login.php. It reduces automated noise but is not a replacement for rate limiting, 2FA, updates, and server security.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'Creates a friendly login path and can return HTTP 404 for direct wp-login.php and anonymous wp-admin requests, without redirecting bots to the custom login path. It does not rename the WordPress wp-admin directory or replace rate limiting, 2FA, updates, and server security.', 'hard-guard-security' ); ?></p>
 				<div class="wpguard-help-example"><strong><?php esc_html_e( 'Example', 'hard-guard-security' ); ?></strong><pre><code><?php echo esc_html( __( 'Login path: secure-login
 Result: https://example.com/secure-login/', 'hard-guard-security' ) ); ?></code></pre></div>
-				<p><?php esc_html_e( 'After changing the path, Hard Guard Security starts a five-minute safety test. Open the displayed test URL in another tab. Direct wp-login.php blocking is activated only after the new URL works. If the test is not completed, the old settings are restored.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'After changing the path, Hard Guard Security starts a five-minute safety test. Open the displayed test URL in another tab. Requested wp-login.php and wp-admin blocking is activated only after the new URL works. If the test is not completed, the old settings are restored.', 'hard-guard-security' ); ?></p>
 				<p><strong><?php esc_html_e( 'Before enabling 404 blocking:', 'hard-guard-security' ); ?></strong> <?php esc_html_e( 'generate an emergency recovery URL in Tools and save it securely.', 'hard-guard-security' ); ?></p>
 			</section>
 
@@ -1584,7 +1587,7 @@ SYMLINK = symbolic link in the WordPress root, wp-admin, or wp-includes; the sca
 				<h3><?php esc_html_e( 'Export and import', 'hard-guard-security' ); ?></h3>
 				<p><?php esc_html_e( 'Export downloads a JSON configuration file. Turnstile secrets, SMTP passwords, authenticator secrets, and recovery codes are not exported. After importing on another site, enter secret values again and test every protection.', 'hard-guard-security' ); ?></p>
 				<p><?php esc_html_e( 'The settings file must be a non-empty JSON file no larger than 1 MB.', 'hard-guard-security' ); ?></p>
-				<p><?php esc_html_e( 'Settings imported. Secret keys, SMTP passwords, direct wp-login.php blocking, and server-level System Tweaks were not imported.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'Settings imported. Secret keys, SMTP passwords, direct wp-login.php and wp-admin blocking, and server-level System Tweaks were not imported.', 'hard-guard-security' ); ?></p>
 				<h3><?php esc_html_e( 'Duplicate-copy protection', 'hard-guard-security' ); ?></h3>
 				<p><?php esc_html_e( 'When another Hard Guard Security copy has already loaded, the later copy stops before registering its classes and hooks. Hard Guard Security also hides activation actions for other detected copies. Keep only the newest copy installed and active.', 'hard-guard-security' ); ?></p>
 			</section>
@@ -1828,15 +1831,17 @@ SYMLINK = symbolic link in the WordPress root, wp-admin, or wp-includes; the sca
 			wp_safe_redirect( admin_url( 'admin.php?page=wpguard-settings' ) );
 			exit;
 		}
-		$login_changed = (int) $old['custom_login_enabled'] !== (int) $new['custom_login_enabled'] || (string) $old['login_slug'] !== (string) $new['login_slug'] || (int) $old['block_default_login'] !== (int) $new['block_default_login'];
+		$login_changed = (int) $old['custom_login_enabled'] !== (int) $new['custom_login_enabled'] || (string) $old['login_slug'] !== (string) $new['login_slug'] || (int) $old['block_default_login'] !== (int) $new['block_default_login'] || (int) $old['block_default_admin'] !== (int) $new['block_default_admin'];
 		$requested_block = ! empty( $new['block_default_login'] );
+		$requested_admin_block = ! empty( $new['block_default_admin'] );
 		if ( $login_changed && ! empty( $new['custom_login_enabled'] ) ) {
 			$new['block_default_login'] = 0;
+			$new['block_default_admin'] = 0;
 		}
 		WPGUARD_Settings::update( $new );
 		update_option( 'wpguard_flush_rewrite', 1, false );
 		if ( $login_changed && ! empty( $new['custom_login_enabled'] ) ) {
-			$test_url = ( new WPGUARD_Login_URL() )->start_safety_test( $old, $requested_block );
+			$test_url = ( new WPGUARD_Login_URL() )->start_safety_test( $old, $requested_block, $requested_admin_block );
 			$this->set_notice( 'warning', __( 'Settings saved. Open the safety-test URL within five minutes; otherwise the previous login settings will be restored.', 'hard-guard-security' ), $test_url );
 		} elseif ( ( ! empty( $_POST['smtp_password'] ) || ! empty( $_POST['turnstile_secret_key'] ) ) && ! WPGUARD_Crypto::available() ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
 			$this->set_notice( 'warning', __( 'Settings were saved, but the submitted secret was not changed because secure encryption is unavailable.', 'hard-guard-security' ) );
@@ -2363,10 +2368,11 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 		$new['turnstile_secret_key'] = (string) $old['turnstile_secret_key'];
 		$new['smtp_password'] = (string) $old['smtp_password'];
 		$new['block_default_login'] = 0;
+		$new['block_default_admin'] = 0;
 		WPGUARD_Settings::update( $new );
 		WPGUARD_Scanner_Scheduler::sync( $new, true );
 		update_option( 'wpguard_flush_rewrite', 1, false );
-		$this->set_notice( 'success', __( 'Settings imported. Secret keys, SMTP passwords, direct wp-login.php blocking, and server-level System Tweaks were not imported.', 'hard-guard-security' ) );
+		$this->set_notice( 'success', __( 'Settings imported. Secret keys, SMTP passwords, direct wp-login.php and wp-admin blocking, and server-level System Tweaks were not imported.', 'hard-guard-security' ) );
 		wp_safe_redirect( admin_url( 'admin.php?page=wpguard-tools' ) );
 		exit;
 	}
@@ -2386,7 +2392,7 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 	private function sanitize_settings( array $input, array $old, bool $import = false, array &$errors = array() ): array {
 		$out = wp_parse_args( $old, WPGUARD_Settings::defaults() );
 		unset( $out['notification_language'] );
-		$checkboxes = array( 'enabled', 'ip_wide_protection', 'block_login_page_during_lockout', 'custom_login_enabled', 'block_default_login', 'turnstile_enabled', 'hide_generator', 'disable_feeds', 'remove_asset_versions', 'delete_data_on_uninstall', 'notifications_enabled', 'notify_lockout', 'notify_blacklist_block', 'notify_login_failed', 'notify_admin_login', 'notify_twofa_failed', 'notify_twofa_recovery', 'smtp_auth' );
+		$checkboxes = array( 'enabled', 'ip_wide_protection', 'block_login_page_during_lockout', 'custom_login_enabled', 'block_default_login', 'block_default_admin', 'turnstile_enabled', 'hide_generator', 'disable_feeds', 'remove_asset_versions', 'delete_data_on_uninstall', 'notifications_enabled', 'notify_lockout', 'notify_blacklist_block', 'notify_login_failed', 'notify_admin_login', 'notify_twofa_failed', 'notify_twofa_recovery', 'smtp_auth' );
 		foreach ( $checkboxes as $key ) {
 			if ( ! $import || array_key_exists( $key, $input ) ) {
 				$out[ $key ] = WPGUARD_Settings::bool( $input[ $key ] ?? 0 );

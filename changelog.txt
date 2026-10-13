@@ -1,3 +1,17 @@
+= 1.18.14.3 =
+* Packaging-only hotfix: remove nested outdated plugin copy inside assets/ so the WordPress installer chooses the correct main PHP entry point and activation link.
+* Preserves anonymous wp-admin block and standalone database-only scanner from 1.18.14.2. Local build, not upstream release.
+
+= 1.18.14.2 =
+* Local patch: standalone read-only Database Scan mode, covering wp_options, wp_posts and wp_postmeta without file discovery or scanning.
+* Separate scan button, progress, results and history; Quick and Full Scan retain their optional database checkbox.
+* Includes previous 1.18.14.1 wp-admin anonymous-access blocking change. Not an official upstream release.
+
+= 1.18.14.1 =
+* Local patch (not an official upstream release): added an opt-in 404 for unauthenticated wp-admin page requests when a custom login URL is enabled.
+* Blocks redirects that disclose the custom login URL, preserves authenticated admin access and frontend WordPress AJAX/admin-post requests.
+* Uses the existing five-minute safety test, rollback and emergency bypass; imported configuration leaves wp-admin blocking disabled.
+
 = 1.18.14 =
 * Maintenance version based on the repaired 1.18.12 package; no new malware-scanning features or database schema changes.
 * Retains the behavioural heuristics module, PHP sibling-loader detection and activation migration safeguards.

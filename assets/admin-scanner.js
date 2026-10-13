@@ -169,7 +169,7 @@
 		if (stage) { stage.textContent = status.stage_label || status.stage || ''; }
 		if (current) { current.textContent = status.current_file || '—'; }
 		if (counter) {
-			if (status.stage === 'database') {
+			if (status.stage === 'database' || status.type === 'database') {
 				counter.textContent = String(status.database_rows_scanned || 0) + ' ' + config.messages.databaseRowsChecked + '; ' + String(status.database_findings_count || 0) + ' ' + config.messages.databaseFindings + '.';
 			} else {
 				counter.textContent = String(status.processed_files || 0) + ' / ' + String(status.total_files || 0) + ' ' + config.messages.filesChecked + '; ' + String(status.findings_count || 0) + ' ' + config.messages.findings + '.';
@@ -328,9 +328,10 @@
 		}
 		updateStatus({
 			scan_id: 0,
+			type: type,
 			status: 'running',
 			stage: 'starting',
-			stage_label: config.messages.starting + ' (' + (type === 'full' ? config.messages.fullScan : config.messages.quickScan) + ')…',
+			stage_label: config.messages.starting + ' (' + (type === 'database' ? config.messages.databaseScan : (type === 'full' ? config.messages.fullScan : config.messages.quickScan)) + ')…',
 			progress: 0,
 			processed_files: 0,
 			total_files: 0,
@@ -454,7 +455,7 @@
 				return;
 			}
 			showStartingState(button, type);
-			request('wpguard_scanner_start', {scan_type: type, database_scan: databaseScanCheckbox && databaseScanCheckbox.checked ? '1' : '0'}).then(function (status) {
+			request('wpguard_scanner_start', {scan_type: type, database_scan: type === 'database' || (databaseScanCheckbox && databaseScanCheckbox.checked) ? '1' : '0'}).then(function (status) {
 				continueRunningScan(status);
 			}).catch(function (error) {
 				var existingScanId = error.wpguardData ? parseInt(error.wpguardData.scan_id || '0', 10) : 0;

@@ -112,7 +112,7 @@ final class WPGUARD_Database_Scanner {
 	/** @return array<string,mixed> */
 	private static function initialise_state( string $scan_type ): array {
 		$targets = array( 'options' );
-		if ( 'full' === $scan_type ) {
+		if ( in_array( $scan_type, array( 'full', 'database' ), true ) ) {
 			$targets[] = 'posts';
 			$targets[] = 'postmeta';
 		}

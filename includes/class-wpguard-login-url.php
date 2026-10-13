@@ -17,6 +17,7 @@ final class WPGUARD_Login_URL {
 		add_filter( 'site_url', array( $this, 'filter_site_url' ), 10, 4 );
 		add_filter( 'network_site_url', array( $this, 'filter_network_site_url' ), 10, 3 );
 		add_action( 'login_init', array( $this, 'block_default_login' ), 0 );
+		add_action( 'init', array( $this, 'block_default_admin' ), 0 );
 		add_action( 'init', array( $this, 'maybe_recovery' ), 0 );
 		add_action( 'init', array( $this, 'maybe_rollback' ), 2 );
 		add_action( 'init', array( $this, 'flush_if_needed' ), 999 );
@@ -131,7 +132,50 @@ final class WPGUARD_Login_URL {
 		wp_die( esc_html__( 'Page not found.', 'hard-guard-security' ), esc_html__( 'Not found', 'hard-guard-security' ), array( 'response' => 404 ) );
 	}
 
-	public function start_safety_test( array $old_settings, bool $requested_block ): string {
+	/**
+	 * Prevent anonymous admin-page requests from leaking the custom login URL via
+	 * WordPress auth_redirect(). The core wp-admin directory is not renamed.
+	 */
+	public function block_default_admin(): void {
+		if ( ! WPGUARD_Settings::get( 'custom_login_enabled' ) || ! WPGUARD_Settings::get( 'block_default_admin' ) || $this->hiding_disabled() ) {
+			return;
+		}
+
+		$request_uri = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : '';
+		$request_path = wp_parse_url( $request_uri, PHP_URL_PATH );
+		$admin_path = wp_parse_url( admin_url(), PHP_URL_PATH );
+		if ( ! is_string( $request_path ) || ! is_string( $admin_path ) || '' === $admin_path ) {
+			return;
+		}
+
+		// admin_url() includes the installation subdirectory when WordPress is not at /.
+		$admin_path = rtrim( $admin_path, '/' );
+		$request_path = rawurldecode( $request_path );
+		if ( $request_path !== $admin_path && 0 !== strpos( $request_path, $admin_path . '/' ) ) {
+			return;
+		}
+
+		$relative_path = ltrim( substr( $request_path, strlen( $admin_path ) ), '/' );
+		// Public-facing integrations use these core endpoints without a login cookie.
+		if ( in_array( $relative_path, array( 'admin-ajax.php', 'admin-post.php', 'load-scripts.php', 'load-styles.php' ), true ) ) {
+			return;
+		}
+		// Public static WordPress admin assets must stay accessible on unusual rewrites.
+		if ( preg_match( '#^(?:css|js|images)/#', $relative_path ) ) {
+			return;
+		}
+
+		// Signed-in users must still be able to use the real WordPress administration.
+		if ( is_user_logged_in() || $this->has_recovery_cookie() ) {
+			return;
+		}
+
+		status_header( 404 );
+		nocache_headers();
+		wp_die( esc_html__( 'Page not found.', 'hard-guard-security' ), esc_html__( 'Not found', 'hard-guard-security' ), array( 'response' => 404 ) );
+	}
+
+	public function start_safety_test( array $old_settings, bool $requested_block, bool $requested_admin_block = false ): string {
 		$token = wp_generate_password( 48, false, false );
 		update_option(
 			self::PENDING_OPTION,
@@ -139,6 +183,7 @@ final class WPGUARD_Login_URL {
 				'token_hash'       => wp_hash_password( $token ),
 				'old_settings'     => $old_settings,
 				'requested_block'  => $requested_block ? 1 : 0,
+				'requested_admin_block' => $requested_admin_block ? 1 : 0,
 				'expires'          => time() + 5 * MINUTE_IN_SECONDS,
 			),
 			false
@@ -154,6 +199,7 @@ final class WPGUARD_Login_URL {
 		}
 		$settings = WPGUARD_Settings::get_all();
 		$settings['block_default_login'] = empty( $pending['requested_block'] ) ? 0 : 1;
+		$settings['block_default_admin'] = empty( $pending['requested_admin_block'] ) ? 0 : 1;
 		WPGUARD_Settings::update( $settings );
 		delete_option( self::PENDING_OPTION );
 		update_option( 'wpguard_flush_rewrite', 1, false );

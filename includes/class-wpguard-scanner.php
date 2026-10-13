@@ -20,7 +20,10 @@ final class WPGUARD_Scanner {
 	/** @return array<string,mixed> */
 	public static function start( string $type, int $user_id, string $trigger = 'manual', bool $database_scan = false ): array {
 		global $wpdb;
-		$type = 'full' === $type ? 'full' : 'quick';
+		$type = in_array( $type, array( 'quick', 'full', 'database' ), true ) ? $type : 'quick';
+		$database_only = 'database' === $type;
+		// A database-only run cannot be turned into a file scan by an unchecked checkbox or an AJAX caller.
+		$database_scan = $database_only || $database_scan;
 		$trigger = 'automatic' === $trigger ? 'automatic' : 'manual';
 
 		$running = $wpdb->get_row( $wpdb->prepare( "SELECT id, scan_type, status, stage, total_files, processed_files, findings_count, critical_count, high_count, suspicious_count, low_count, vulnerability_count, vuln_critical_count, vuln_high_count, vuln_medium_count, vuln_low_count, outdated_count, vulnerability_db_advisories, vulnerability_db_generated, current_file, context, error_message, started_by, started_at, finished_at FROM %i WHERE status = 'running' ORDER BY id DESC LIMIT 1", self::scans_table() ) );
@@ -35,14 +38,14 @@ final class WPGUARD_Scanner {
 		$settings = WPGUARD_Settings::get_all();
 		$max_mb   = max( 1, min( 50, (int) ( $settings['scanner_max_file_mb'] ?? 5 ) ) );
 		$recent   = max( 1, min( 365, (int) ( $settings['scanner_quick_recent_days'] ?? 30 ) ) );
-		$root     = self::normalise( WPGUARD_Filesystem::wordpress_root_dir() );
-		if ( '' === $root ) {
+		$root     = $database_only ? '' : self::normalise( WPGUARD_Filesystem::wordpress_root_dir() );
+		if ( ! $database_only && '' === $root ) {
 			return array( 'error' => __( 'Hard Guard Security could not determine the WordPress installation directory.', 'hard-guard-security' ) );
 		}
 		$context  = array(
 			'engine_version'        => 2,
 			'root'                  => $root,
-			'dir_queue'             => array( $root ),
+			'dir_queue'             => $database_only ? array() : array( $root ),
 			'directories_processed' => 0,
 			'max_bytes'             => $max_mb * MB_IN_BYTES,
 			'recent_after'          => time() - $recent * DAY_IN_SECONDS,
@@ -64,7 +67,7 @@ final class WPGUARD_Scanner {
 			array(
 				'scan_type'       => $type,
 				'status'          => 'running',
-				'stage'           => 'discover',
+				'stage'           => $database_only ? 'database' : 'discover',
 				'total_files'     => 0,
 				'processed_files' => 0,
 				'findings_count'  => 0,
@@ -72,7 +75,7 @@ final class WPGUARD_Scanner {
 				'high_count'      => 0,
 				'suspicious_count'=> 0,
 				'low_count'       => 0,
-				'current_file'    => __( 'Preparing local file index…', 'hard-guard-security' ),
+				'current_file'    => $database_only ? __( 'Preparing database malware scan…', 'hard-guard-security' ) : __( 'Preparing local file index…', 'hard-guard-security' ),
 				'context'         => wp_json_encode( $context ),
 				'error_message'   => '',
 				'started_by'      => $user_id,
@@ -87,7 +90,7 @@ final class WPGUARD_Scanner {
 		$scan_id = (int) $wpdb->insert_id;
 		try {
 			$actor = 'automatic' === $trigger ? 'WP-Cron' : wp_get_current_user()->user_login;
-			$message = 'automatic' === $trigger ? __( 'An automatic security scan was started.', 'hard-guard-security' ) : __( 'A manual malware scan was started.', 'hard-guard-security' );
+			$message = 'automatic' === $trigger ? __( 'An automatic security scan was started.', 'hard-guard-security' ) : ( $database_only ? __( 'A database-only malware scan was started.', 'hard-guard-security' ) : __( 'A manual malware scan was started.', 'hard-guard-security' ) );
 			WPGUARD_Logger::log( 'scanner_started', WPGUARD_IP::client_ip(), $actor, $message, array( 'scan_id' => $scan_id, 'type' => $type, 'trigger' => $trigger, 'database_scan' => $database_scan ? 1 : 0 ), false );
 		} catch ( Throwable $exception ) {
 			/* A logging problem must never invalidate a scan that was already created. */
@@ -200,7 +203,11 @@ final class WPGUARD_Scanner {
 					$db_done_units += min( $max_id, max( 0, (int) ( $last_ids[ $target ] ?? 0 ) ) );
 				}
 			}
-			$progress = $db_total_units > 0 ? 82 + (int) floor( 10 * min( $db_done_units, $db_total_units ) / $db_total_units ) : 82;
+			// Standalone database scans have their own full progress range instead of inheriting
+			// the 82%-92% range reserved for the database phase of a file scan.
+			$progress_base = 'database' === (string) $scan->scan_type ? 3 : 82;
+			$progress_span = 'database' === (string) $scan->scan_type ? 94 : 10;
+			$progress = $db_total_units > 0 ? $progress_base + (int) floor( $progress_span * min( $db_done_units, $db_total_units ) / $db_total_units ) : $progress_base;
 		} elseif ( 'vulnerabilities' === $stage ) {
 			$progress = 96;
 		} elseif ( 'completed' === $stage ) {
@@ -2417,6 +2424,7 @@ final class WPGUARD_Scanner {
 		$labels = array(
 			'quick' => __( 'Quick Scan', 'hard-guard-security' ),
 			'full'  => __( 'Full Scan', 'hard-guard-security' ),
+			'database' => __( 'Database Scan', 'hard-guard-security' ),
 		);
 		return $labels[ $type ] ?? $type;
 	}

@@ -70,6 +70,7 @@ final class WPGUARD_Settings {
 			'custom_login_enabled'      => 0,
 			'login_slug'                => 'secure-login',
 			'block_default_login'       => 0,
+			'block_default_admin'       => 0,
 			'turnstile_enabled'         => 0,
 			'turnstile_site_key'        => '',
 			'turnstile_secret_key'      => '',

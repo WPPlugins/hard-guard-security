@@ -1,3 +1,26 @@
+= 1.18.14.12 =
+* Scanner: adds an Other file findings summary card and clickable Critical, High, Suspicious, Low and Informational counters with distinct severity colors.
+* Live counters use exact open file findings by severity (including separate Low and Informational counts) for all scan modes. Severity links filter open results for the corresponding scan; the total file findings count still includes all statuses. Historical results retain their own counts.
+* No changes to malware detection rules, database schema or minimum PHP version.
+
+= 1.18.14.11 =
+* Scanner: adds manual Custom Scan with selectable Plugins, Themes, or both, including inactive components. Uses Full Scan file selection and existing malware heuristics only within the selected directories.
+* Stores the selected scope in scan history, JSON reports and notifications. No database malware scan or vulnerability check is run in Custom Scan. Existing scan modes and scheduled scans are unchanged.
+* Refuses unavailable or external selected directory roots and does not follow symlinks. No database schema changes or new PHP requirements.
+
+= 1.18.14.10 =
+* Scanner: recognizes the exact comment-only retired Really Simple Security advanced-headers.php placeholder as informational, including after plugin removal.
+* Retains full content analysis and original scores for unrecognized or modified executable files. No change to PHP requirements or database schema.
+
+= 1.18.14.9 =
+* Scanner: recognizes the documented Sucuri multiline datastore metadata format and validates its JSON records after full content analysis.
+* Preserves location findings for unrecognized data, additional threat indicators, and unknown executable files. No change to Really Simple Security detection or PHP requirements.
+
+= 1.18.14.8 =
+* Scanner: context-aware informational findings for recognized Sucuri protected data files and static Really Simple Security header configuration, only after content and installed plugin checks.
+* Retains original location scores if the file is unreadable, outside scan limits, unrecognized, or has additional scanner indicators. No directory or filename exclusions; all existing content heuristics remain enabled.
+* No database schema changes or new PHP requirements.
+
 = 1.18.14.7 =
 * Behavioural Heuristics Engine 2.0: offset-preserving PHP token analysis, bounded multi-match correlation and limited request-to-execution data-flow checks.
 * Adds static JavaScript heuristics for decoded execution, obfuscated navigation and form collection/transport in scripts and inline script blocks.

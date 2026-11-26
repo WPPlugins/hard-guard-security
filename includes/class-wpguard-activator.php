@@ -44,7 +44,7 @@ final class WPGUARD_Activator {
 		WPGUARD_Settings::remove_retired_ssl_setting();
 
 		/*
-		 * Versions 1.18.12 through 1.18.14.7 are schema-compatible patches on top of
+		 * Versions 1.18.12 through 1.18.14.10 are schema-compatible patches on top of
 		 * 1.18.11; they make no database/schema changes. Avoid repeating dbDelta,
 		 * file-system rule writes and other migration actions merely because the
 		 * plugin version changed. This also covers a reactivation of 1.18.14.
@@ -53,7 +53,7 @@ final class WPGUARD_Activator {
 		 * older versions and sites without the current scanner schema/settings.
 		 */
 		if (
-			in_array( $previous_plugin_version, array( '1.18.11', '1.18.12', '1.18.14', '1.18.14.1', '1.18.14.2', '1.18.14.3', '1.18.14.4', '1.18.14.5', '1.18.14.6', '1.18.14.7' ), true )
+			in_array( $previous_plugin_version, array( '1.18.11', '1.18.12', '1.18.14', '1.18.14.1', '1.18.14.2', '1.18.14.3', '1.18.14.4', '1.18.14.5', '1.18.14.6', '1.18.14.7', '1.18.14.8', '1.18.14.9', '1.18.14.10' ), true )
 			&& (int) get_option( self::SCANNER_SCHEMA_OPTION, 0 ) >= self::SCANNER_SCHEMA_VERSION
 			&& is_array( get_option( WPGUARD_Settings::OPTION, false ) )
 		) {

@@ -18,6 +18,14 @@ final class WPGUARD_Scanner_Admin {
 
 	private function __construct() {}
 
+	/** Render a keyboard-accessible link to the exact open-findings filter. */
+	private static function severity_counter( string $severity, ?int $count, int $scan_id, bool $active = false ): void {
+		$url = $scan_id > 0 ? add_query_arg( array( 'page' => 'wpguard-scanner', 'scan_id' => $scan_id, 'severity' => $severity, 'finding_status' => 'open' ), admin_url( 'admin.php' ) ) . '#wpguard-file-results' : '';
+		?>
+		<a class="wpguard-scanner-severity wpguard-scanner-count-link <?php echo esc_attr( $severity ); ?>" data-wpguard-severity="<?php echo esc_attr( $severity ); ?>"<?php if ( '' !== $url ) : ?> href="<?php echo esc_url( $url ); ?>"<?php else : ?> aria-disabled="true"<?php endif; ?><?php if ( $active ) : ?> aria-current="true"<?php endif; ?>><?php echo esc_html( WPGUARD_Scanner::severity_label( $severity ) ); ?>: <b data-wpguard-count><?php echo esc_html( null === $count ? '—' : (string) $count ); ?></b></a>
+		<?php
+	}
+
 	public function hooks(): void {
 		add_action( 'wp_ajax_wpguard_scanner_start', array( $this, 'ajax_start' ) );
 		add_action( 'wp_ajax_wpguard_scanner_step', array( $this, 'ajax_step' ) );
@@ -67,6 +75,9 @@ final class WPGUARD_Scanner_Admin {
 		$automatic_scan_running = $latest && 'running' === (string) $latest->status && WPGUARD_Scanner::is_automatic_scan( $latest );
 		$latest_status = $latest ? WPGUARD_Scanner::status( (int) $latest->id ) : array();
 		$latest_database_findings = $latest ? WPGUARD_Database_Scanner::findings_count( (int) $latest->id ) : 0;
+		$latest_file_counts = $latest_status['file_severity_counts'] ?? WPGUARD_Scanner::open_file_severity_counts( 0 );
+		$selected_file_counts = $scan ? ( $latest && (int) $latest->id === (int) $scan->id ? $latest_file_counts : WPGUARD_Scanner::open_file_severity_counts( (int) $scan->id ) ) : array();
+		$latest_file_scan_id = $latest && 'database' !== (string) $latest->scan_type ? (int) $latest->id : 0;
 		$status_labels = array(
 			'open'           => __( 'Open', 'hard-guard-security' ),
 			'false_positive' => __( 'False alarm', 'hard-guard-security' ),
@@ -103,8 +114,23 @@ final class WPGUARD_Scanner_Admin {
 				<div class="wpguard-card"><strong id="wpguard-scanner-last-files"><?php echo esc_html( $latest ? (string) $latest->processed_files . ' / ' . (string) $latest->total_files : '—' ); ?></strong><span><?php esc_html_e( 'files checked', 'hard-guard-security' ); ?></span></div>
 				<div class="wpguard-card"><strong id="wpguard-scanner-last-findings"><?php echo esc_html( $latest ? (string) $latest->findings_count : '—' ); ?></strong><span><?php esc_html_e( 'file findings', 'hard-guard-security' ); ?></span></div>
 				<div class="wpguard-card"><strong id="wpguard-scanner-last-database-findings"><?php echo esc_html( $latest ? (string) $latest_database_findings : '—' ); ?></strong><span><?php esc_html_e( 'database findings', 'hard-guard-security' ); ?></span></div>
-				<div class="wpguard-card"><strong id="wpguard-scanner-last-critical"><?php echo esc_html( $latest ? (string) ( (int) $latest->critical_count + (int) $latest->high_count ) : '—' ); ?></strong><span><?php esc_html_e( 'critical/high file findings', 'hard-guard-security' ); ?></span></div>
+				<div class="wpguard-card wpguard-scanner-finding-card">
+					<strong id="wpguard-scanner-last-critical"><?php echo esc_html( $latest ? (string) ( $latest_file_counts['critical'] + $latest_file_counts['high'] ) : '—' ); ?></strong>
+					<span><?php esc_html_e( 'critical/high file findings', 'hard-guard-security' ); ?></span>
+					<div class="wpguard-scanner-card-counts" data-wpguard-latest-counts>
+						<?php foreach ( array( 'critical', 'high' ) as $level ) { self::severity_counter( $level, $latest ? $latest_file_counts[ $level ] : null, $latest_file_scan_id ); } ?>
+					</div>
+				</div>
+				<div class="wpguard-card wpguard-scanner-finding-card">
+					<strong id="wpguard-scanner-last-other"><?php echo esc_html( $latest ? (string) ( $latest_file_counts['suspicious'] + $latest_file_counts['low'] + $latest_file_counts['informational'] ) : '—' ); ?></strong>
+					<span><?php esc_html_e( 'other file findings', 'hard-guard-security' ); ?></span>
+					<div class="wpguard-scanner-card-counts" data-wpguard-latest-counts>
+						<?php foreach ( array( 'suspicious', 'low', 'informational' ) as $level ) { self::severity_counter( $level, $latest ? $latest_file_counts[ $level ] : null, $latest_file_scan_id ); } ?>
+					</div>
+				</div>
 			</div>
+
+			<p class="description"><?php esc_html_e( 'Severity counters show open file findings only. The file findings total includes all statuses. Select a severity to filter the results.', 'hard-guard-security' ); ?></p>
 
 			<div class="wpguard-panel">
 				<h2><?php esc_html_e( 'Start a manual scan', 'hard-guard-security' ); ?></h2>
@@ -115,6 +141,13 @@ final class WPGUARD_Scanner_Admin {
 				</div>
 				<label class="wpguard-check wpguard-database-scan-option"><input type="checkbox" id="wpguard-scanner-database-scan" value="1"> <strong><?php esc_html_e( 'Also scan the database', 'hard-guard-security' ); ?></strong> — <?php esc_html_e( 'add a read-only database malware check to Quick Scan or Full Scan', 'hard-guard-security' ); ?></label>
 				<p class="description"><?php esc_html_e( 'Database Scan checks only wp_options, wp_posts, wp_postmeta and database persistence metadata, without scanning any files. Quick Scan with the checkbox checks wp_options; Full Scan with the checkbox checks all three tables. Database records are never modified or cleaned automatically.', 'hard-guard-security' ); ?></p>
+				<fieldset class="wpguard-custom-scan">
+					<legend><strong><?php esc_html_e( 'Custom Scan', 'hard-guard-security' ); ?></strong></legend>
+					<p class="description"><?php esc_html_e( 'Choose which installed plugin and theme directories to scan, including inactive ones. Uses Full Scan file detection and the same file limits, without a database or vulnerability scan. Must-use plugins are not included.', 'hard-guard-security' ); ?></p>
+					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-plugins" checked> <?php esc_html_e( 'Plugins', 'hard-guard-security' ); ?></label>
+					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-themes"> <?php esc_html_e( 'Themes', 'hard-guard-security' ); ?></label>
+					<button type="button" class="button button-secondary button-hero wpguard-scanner-start" data-scan-type="custom"><?php esc_html_e( 'Custom Scan', 'hard-guard-security' ); ?></button>
+				</fieldset>
 				<div class="wpguard-grid">
 					<div><h3><?php esc_html_e( 'Quick Scan', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Checks for executable files in uploads, double extensions, PHP hidden in static files, suspicious persistence locations, and dangerous execution chains controlled by request data. Core checksum verification is kept separate in File Integrity so malware scanning stays local and incremental. Permissions and symlinks are not reported as malware.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'Full Scan', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Indexes the WordPress directory and scans supported PHP, JavaScript, HTML, selected data and media files within scan limits. Archives are not unpacked. After file scanning, it separately checks WordPress Core, plugin and theme versions for known vulnerabilities and locally known updates. This can take a long time on large sites.', 'hard-guard-security' ); ?></p></div>
@@ -123,6 +156,7 @@ final class WPGUARD_Scanner_Admin {
 				<div id="wpguard-scanner-progress" class="wpguard-scanner-progress"<?php echo ! empty( $latest_status ) && 'running' === ( $latest_status['status'] ?? '' ) ? '' : ' hidden'; ?> data-scan-id="<?php echo esc_attr( (string) ( $latest_status['scan_id'] ?? 0 ) ); ?>">
 					<div class="wpguard-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="<?php echo esc_attr( (string) ( $latest_status['progress'] ?? 0 ) ); ?>"><span data-progress="<?php echo esc_attr( (string) ( $latest_status['progress'] ?? 0 ) ); ?>"></span></div>
 					<div class="wpguard-scanner-progress-line"><strong id="wpguard-scanner-percent"><?php echo esc_html( (string) ( $latest_status['progress'] ?? 0 ) ); ?>%</strong> <span id="wpguard-scanner-stage"><?php echo esc_html( (string) ( $latest_status['stage_label'] ?? '' ) ); ?></span></div>
+					<p><strong><?php esc_html_e( 'Type:', 'hard-guard-security' ); ?></strong> <span id="wpguard-scanner-type"><?php echo esc_html( (string) ( $latest_status['type_label'] ?? '' ) ); ?></span></p>
 					<p><strong><?php esc_html_e( 'Current item:', 'hard-guard-security' ); ?></strong> <code id="wpguard-scanner-current-file"><?php echo esc_html( (string) ( $latest_status['current_file'] ?? '' ) ); ?></code></p>
 					<?php /* translators: %1$d, %2$d, %3$d: runtime value shown in this message. */ ?>
 					<p id="wpguard-scanner-counter"><?php echo 'database' === (string) ( $latest_status['type'] ?? '' ) ? esc_html( sprintf( __( '%1$d database rows checked; %2$d database findings.', 'hard-guard-security' ), (int) ( $latest_status['database_rows_scanned'] ?? 0 ), (int) ( $latest_status['database_findings_count'] ?? 0 ) ) ) : esc_html( sprintf( __( '%1$d of %2$d files checked; %3$d findings.', 'hard-guard-security' ), (int) ( $latest_status['processed_files'] ?? 0 ), (int) ( $latest_status['total_files'] ?? 0 ), (int) ( $latest_status['findings_count'] ?? 0 ) ) ); ?></p>
@@ -141,7 +175,7 @@ final class WPGUARD_Scanner_Admin {
 							<strong><?php esc_html_e( 'Scan mode', 'hard-guard-security' ); ?></strong>
 							<label class="wpguard-check"><input type="radio" name="scanner_schedule_mode" value="manual" <?php checked( (string) ( $settings['scanner_schedule_mode'] ?? 'manual' ), 'manual' ); ?>> <?php esc_html_e( 'MANUAL', 'hard-guard-security' ); ?></label>
 							<label class="wpguard-check"><input type="radio" name="scanner_schedule_mode" value="automatic" <?php checked( (string) ( $settings['scanner_schedule_mode'] ?? 'manual' ), 'automatic' ); ?>> <?php esc_html_e( 'AUTOMATIC', 'hard-guard-security' ); ?></label>
-							<span class="description"><?php esc_html_e( 'Automatic mode runs a Full Scan in background WP-Cron batches. Manual Quick Scan and Full Scan buttons remain available.', 'hard-guard-security' ); ?></span>
+							<span class="description"><?php esc_html_e( 'Automatic mode runs a Full Scan in background WP-Cron batches. Manual Quick, Full and Custom Scan buttons remain available.', 'hard-guard-security' ); ?></span>
 						</div>
 						<label><?php esc_html_e( 'Automatic scan interval (days)', 'hard-guard-security' ); ?><input type="number" min="1" max="365" name="scanner_schedule_days" value="<?php echo esc_attr( (string) ( $settings['scanner_schedule_days'] ?? 7 ) ); ?>"><span class="description"><?php esc_html_e( 'When Automatic mode is enabled, the next Full Scan is scheduled this many days after saving these settings or after the previous automatic scan finishes.', 'hard-guard-security' ); ?></span></label>
 						<label><?php esc_html_e( 'Maximum file size for content analysis (MB)', 'hard-guard-security' ); ?><input type="number" min="1" max="50" name="scanner_max_file_mb" value="<?php echo esc_attr( (string) ( $settings['scanner_max_file_mb'] ?? 5 ) ); ?>"><span class="description"><?php esc_html_e( 'Content signatures are skipped for files above this limit. Strong path-based indicators such as PHP in uploads and double extensions are still checked.', 'hard-guard-security' ); ?></span></label>
@@ -180,23 +214,16 @@ final class WPGUARD_Scanner_Admin {
 			</div>
 
 			<?php if ( $scan ) : ?>
-			<div class="wpguard-panel">
+			<div class="wpguard-panel" id="wpguard-file-results">
 				<?php /* translators: %d: runtime value shown in this message. */ ?>
 				<h2><?php echo esc_html( sprintf( __( 'Results for scan #%d', 'hard-guard-security' ), (int) $scan->id ) ); ?></h2>
-				<p><strong><?php esc_html_e( 'Type:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( WPGUARD_Scanner::scan_type_label( (string) $scan->scan_type ) ); ?> &nbsp; <strong><?php esc_html_e( 'Run:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( WPGUARD_Scanner::scan_trigger_label( $scan ) ); ?> &nbsp; <strong><?php esc_html_e( 'Status:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( WPGUARD_Scanner::scan_status_label( (string) $scan->status ) ); ?> &nbsp; <strong><?php esc_html_e( 'Started (UTC):', 'hard-guard-security' ); ?></strong> <?php echo esc_html( (string) $scan->started_at ); ?></p>
+				<p><strong><?php esc_html_e( 'Type:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( WPGUARD_Scanner::scan_display_label( $scan ) ); ?> &nbsp; <strong><?php esc_html_e( 'Run:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( WPGUARD_Scanner::scan_trigger_label( $scan ) ); ?> &nbsp; <strong><?php esc_html_e( 'Status:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( WPGUARD_Scanner::scan_status_label( (string) $scan->status ) ); ?> &nbsp; <strong><?php esc_html_e( 'Started (UTC):', 'hard-guard-security' ); ?></strong> <?php echo esc_html( (string) $scan->started_at ); ?></p>
 				<?php if ( 'failed' === (string) $scan->status && '' !== trim( (string) $scan->error_message ) ) : ?>
 					<div class="notice notice-error inline wpguard-scan-failure"><p><strong><?php esc_html_e( 'Scan failed:', 'hard-guard-security' ); ?></strong></p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px;"><?php echo esc_html( (string) $scan->error_message ); ?></pre></div>
 				<?php endif; ?>
 				<?php if ( 'database' !== (string) $scan->scan_type ) : ?>
-				<div class="wpguard-scanner-severity-cards">
-					<?php /* translators: %d: runtime value shown in this message. */ ?>
-					<span class="wpguard-scanner-severity critical"><?php echo esc_html( sprintf( __( 'Critical: %d', 'hard-guard-security' ), (int) $scan->critical_count ) ); ?></span>
-					<?php /* translators: %d: runtime value shown in this message. */ ?>
-					<span class="wpguard-scanner-severity high"><?php echo esc_html( sprintf( __( 'High: %d', 'hard-guard-security' ), (int) $scan->high_count ) ); ?></span>
-					<?php /* translators: %d: runtime value shown in this message. */ ?>
-					<span class="wpguard-scanner-severity suspicious"><?php echo esc_html( sprintf( __( 'Suspicious: %d', 'hard-guard-security' ), (int) $scan->suspicious_count ) ); ?></span>
-					<?php /* translators: %d: runtime value shown in this message. */ ?>
-					<span class="wpguard-scanner-severity low"><?php echo esc_html( sprintf( __( 'Low: %d', 'hard-guard-security' ), (int) $scan->low_count ) ); ?></span>
+				<div class="wpguard-scanner-severity-cards wpguard-scanner-card-counts" data-wpguard-selected-counts="<?php echo esc_attr( (string) $scan->id ); ?>">
+					<?php foreach ( $selected_file_counts as $level => $count ) { self::severity_counter( $level, $count, (int) $scan->id, 'open' === $finding_status && $severity === $level ); } ?>
 				</div>
 				<?php endif; ?>
 				<form method="get" class="wpguard-scanner-filter">
@@ -317,7 +344,7 @@ final class WPGUARD_Scanner_Admin {
 			<div class="wpguard-panel">
 				<h2><?php esc_html_e( 'Scan history', 'hard-guard-security' ); ?></h2>
 				<div class="wpguard-table-wrap"><table class="widefat striped"><thead><tr><th>ID</th><th><?php esc_html_e( 'Type', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Run', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Status', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Files', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'File findings', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Database findings', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Vulnerabilities', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Outdated', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Started (UTC)', 'hard-guard-security' ); ?></th></tr></thead><tbody>
-				<?php if ( empty( $history ) ) : ?><tr><td colspan="10"><?php esc_html_e( 'No scans have been run.', 'hard-guard-security' ); ?></td></tr><?php else : foreach ( $history as $item ) : ?><tr><td><a href="<?php echo esc_url( admin_url( 'admin.php?page=wpguard-scanner&scan_id=' . (int) $item->id ) ); ?>">#<?php echo esc_html( (string) $item->id ); ?></a></td><td><?php echo esc_html( WPGUARD_Scanner::scan_type_label( (string) $item->scan_type ) ); ?></td><td><?php echo esc_html( WPGUARD_Scanner::scan_trigger_label( $item ) ); ?></td><td><?php echo esc_html( WPGUARD_Scanner::scan_status_label( (string) $item->status ) ); ?></td><td><?php echo esc_html( (string) $item->processed_files . ' / ' . (string) $item->total_files ); ?></td><td><?php echo esc_html( (string) $item->findings_count ); ?></td><td><?php echo esc_html( (string) ( $history_database_counts[ (int) $item->id ] ?? 0 ) ); ?></td><td><?php echo esc_html( (string) ( $item->vulnerability_count ?? 0 ) ); ?></td><td><?php echo esc_html( (string) ( $item->outdated_count ?? 0 ) ); ?></td><td><?php echo esc_html( (string) $item->started_at ); ?></td></tr><?php endforeach; endif; ?>
+				<?php if ( empty( $history ) ) : ?><tr><td colspan="10"><?php esc_html_e( 'No scans have been run.', 'hard-guard-security' ); ?></td></tr><?php else : foreach ( $history as $item ) : ?><tr><td><a href="<?php echo esc_url( admin_url( 'admin.php?page=wpguard-scanner&scan_id=' . (int) $item->id ) ); ?>">#<?php echo esc_html( (string) $item->id ); ?></a></td><td><?php echo esc_html( WPGUARD_Scanner::scan_display_label( $item ) ); ?></td><td><?php echo esc_html( WPGUARD_Scanner::scan_trigger_label( $item ) ); ?></td><td><?php echo esc_html( WPGUARD_Scanner::scan_status_label( (string) $item->status ) ); ?></td><td><?php echo esc_html( (string) $item->processed_files . ' / ' . (string) $item->total_files ); ?></td><td><?php echo esc_html( (string) $item->findings_count ); ?></td><td><?php echo esc_html( (string) ( $history_database_counts[ (int) $item->id ] ?? 0 ) ); ?></td><td><?php echo esc_html( (string) ( $item->vulnerability_count ?? 0 ) ); ?></td><td><?php echo esc_html( (string) ( $item->outdated_count ?? 0 ) ); ?></td><td><?php echo esc_html( (string) $item->started_at ); ?></td></tr><?php endforeach; endif; ?>
 				</tbody></table></div>
 
 				<?php if ( ! empty( $history ) ) : ?>
@@ -348,7 +375,8 @@ final class WPGUARD_Scanner_Admin {
 		try {
 			$type   = isset( $_POST['scan_type'] ) ? sanitize_key( wp_unslash( $_POST['scan_type'] ) ) : 'quick';
 			$database_scan = ! empty( $_POST['database_scan'] ) && '1' === (string) wp_unslash( $_POST['database_scan'] );
-			$result = WPGUARD_Scanner::start( $type, get_current_user_id(), 'manual', $database_scan );
+			$custom_scope = isset( $_POST['custom_scope'] ) && is_string( $_POST['custom_scope'] ) ? sanitize_key( wp_unslash( $_POST['custom_scope'] ) ) : '';
+			$result = WPGUARD_Scanner::start( $type, get_current_user_id(), 'manual', $database_scan, $custom_scope );
 		} catch ( Throwable $exception ) {
 			$this->discard_scanner_ajax_output( $buffer_level, 'start-error' );
 			if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {

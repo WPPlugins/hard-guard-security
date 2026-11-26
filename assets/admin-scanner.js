@@ -9,9 +9,13 @@
 	var progressBox = document.getElementById('wpguard-scanner-progress');
 	var running = false;
 	var stopping = false;
+	var stepInFlight = false;
+	var pendingFilterUrl = '';
 	var scanId = progressBox ? parseInt(progressBox.getAttribute('data-scan-id') || '0', 10) : 0;
 	var startButtons = document.querySelectorAll('.wpguard-scanner-start');
 	var databaseScanCheckbox = document.getElementById('wpguard-scanner-database-scan');
+	var customPlugins = document.getElementById('wpguard-custom-plugins');
+	var customThemes = document.getElementById('wpguard-custom-themes');
 	var stopButton = document.getElementById('wpguard-scanner-stop');
 	var activeStartButton = null;
 	var activeStartButtonText = '';
@@ -123,6 +127,8 @@
 		if (databaseScanCheckbox) {
 			databaseScanCheckbox.disabled = disabled;
 		}
+		if (customPlugins) { customPlugins.disabled = disabled; }
+		if (customThemes) { customThemes.disabled = disabled; }
 	}
 
 	function restoreStartButton() {
@@ -162,11 +168,13 @@
 		}
 		var percent = document.getElementById('wpguard-scanner-percent');
 		var stage = document.getElementById('wpguard-scanner-stage');
+		var scanType = document.getElementById('wpguard-scanner-type');
 		var current = document.getElementById('wpguard-scanner-current-file');
 		var counter = document.getElementById('wpguard-scanner-counter');
 		var error = document.getElementById('wpguard-scanner-error');
 		if (percent) { percent.textContent = progress + '%'; }
 		if (stage) { stage.textContent = status.stage_label || status.stage || ''; }
+		if (scanType) { scanType.textContent = status.type_label || ''; }
 		if (current) { current.textContent = status.current_file || '—'; }
 		if (counter) {
 			if (status.stage === 'database' || status.type === 'database') {
@@ -180,12 +188,33 @@
 		var lastFiles = document.getElementById('wpguard-scanner-last-files');
 		var lastFindings = document.getElementById('wpguard-scanner-last-findings');
 		var lastCritical = document.getElementById('wpguard-scanner-last-critical');
+		var lastOther = document.getElementById('wpguard-scanner-last-other');
 		var lastDatabaseFindings = document.getElementById('wpguard-scanner-last-database-findings');
 		if (lastStatus) { lastStatus.textContent = String(status.status_label || status.status || ''); }
 		if (lastFiles) { lastFiles.textContent = String(status.processed_files || 0) + ' / ' + String(status.total_files || 0); }
 		if (lastFindings) { lastFindings.textContent = String(status.findings_count || 0); }
 		if (lastDatabaseFindings) { lastDatabaseFindings.textContent = String(status.database_findings_count || 0); }
-		if (lastCritical) { lastCritical.textContent = String((parseInt(status.critical_count || 0, 10) + parseInt(status.high_count || 0, 10))); }
+		var counts = status.file_severity_counts || {};
+		function count(level) { return Math.max(0, parseInt(counts[level], 10) || 0); }
+		if (lastCritical) { lastCritical.textContent = String(count('critical') + count('high')); }
+		if (lastOther) { lastOther.textContent = String(count('suspicious') + count('low') + count('informational')); }
+		var currentId = parseInt(status.scan_id, 10) || 0;
+		Array.prototype.forEach.call(document.querySelectorAll('[data-wpguard-latest-counts], [data-wpguard-selected-counts]'), function (group) {
+			var selected = group.getAttribute('data-wpguard-selected-counts');
+			if (selected !== null && parseInt(selected, 10) !== currentId) { return; }
+			Array.prototype.forEach.call(group.querySelectorAll('[data-wpguard-severity]'), function (link) {
+				var level = link.getAttribute('data-wpguard-severity');
+				var value = link.querySelector('[data-wpguard-count]');
+				if (value) { value.textContent = String(count(level)); }
+				if (currentId > 0 && status.type !== 'database') {
+					link.setAttribute('href', config.pageUrl + '&scan_id=' + encodeURIComponent(currentId) + '&severity=' + encodeURIComponent(level) + '&finding_status=open#wpguard-file-results');
+					link.removeAttribute('aria-disabled');
+				} else {
+					link.removeAttribute('href');
+					link.setAttribute('aria-disabled', 'true');
+				}
+			});
+		});
 	}
 
 
@@ -331,7 +360,7 @@
 			type: type,
 			status: 'running',
 			stage: 'starting',
-			stage_label: config.messages.starting + ' (' + (type === 'database' ? config.messages.databaseScan : (type === 'full' ? config.messages.fullScan : config.messages.quickScan)) + ')…',
+			stage_label: config.messages.starting + ' (' + (type === 'database' ? config.messages.databaseScan : (type === 'full' ? config.messages.fullScan : (type === 'custom' ? config.messages.customScan : config.messages.quickScan))) + ')…',
 			progress: 0,
 			processed_files: 0,
 			total_files: 0,
@@ -364,16 +393,44 @@
 		restoreStartButton();
 		if (stopButton) { stopButton.disabled = false; }
 		window.setTimeout(function () {
-			window.location.href = config.pageUrl + '&scan_id=' + encodeURIComponent(status.scan_id || scanId);
+			var completedId = String(status.scan_id || scanId);
+			var params = new URLSearchParams(window.location.search);
+			if (params.get('scan_id') === completedId) {
+				window.location.reload();
+			} else {
+				window.location.href = config.pageUrl + '&scan_id=' + encodeURIComponent(completedId);
+			}
 		}, 500);
 	}
+
+	function navigateToFilter() {
+		if (!pendingFilterUrl) { return false; }
+		var url = pendingFilterUrl;
+		pendingFilterUrl = '';
+		running = false;
+		window.location.href = url;
+		return true;
+	}
+
+	// A manual scan resumes on the filtered page. Wait for the current batch
+	// response before navigating, to avoid starting a second batch on reload.
+	document.addEventListener('click', function (event) {
+		var link = event.target.closest('.wpguard-scanner-count-link[href]');
+		if (!link || !running || stopping || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) { return; }
+		event.preventDefault();
+		pendingFilterUrl = link.href;
+		if (!stepInFlight) { navigateToFilter(); }
+	});
 
 	function stepLoop() {
 		if (!running || stopping || !scanId) {
 			return;
 		}
+		stepInFlight = true;
 		request('wpguard_scanner_step', {scan_id: scanId}).then(function (status) {
+			stepInFlight = false;
 			updateStatus(status);
+			if (navigateToFilter()) { return; }
 			if (status.status === 'running') {
 				window.setTimeout(stepLoop, 200);
 				return;
@@ -400,6 +457,8 @@
 			throw new Error(config.messages.requestFailed);
 		}
 		running = true;
+		stepInFlight = false;
+		if (navigateToFilter()) { return; }
 		try { window.sessionStorage.removeItem('wpguardScannerRecovering'); } catch (storageError) {}
 		setBusy(true);
 		updateStatus(status);
@@ -454,8 +513,18 @@
 			if (type === 'full' && !window.confirm(config.messages.fullConfirm)) {
 				return;
 			}
+			var customScope = '';
+			if (type === 'custom') {
+				var plugins = customPlugins && customPlugins.checked;
+				var themes = customThemes && customThemes.checked;
+				customScope = plugins ? (themes ? 'plugins_themes' : 'plugins') : (themes ? 'themes' : '');
+				if (!customScope) {
+					window.alert(config.messages.customSelection);
+					return;
+				}
+			}
 			showStartingState(button, type);
-			request('wpguard_scanner_start', {scan_type: type, database_scan: type === 'database' || (databaseScanCheckbox && databaseScanCheckbox.checked) ? '1' : '0'}).then(function (status) {
+			request('wpguard_scanner_start', {scan_type: type, custom_scope: customScope, database_scan: type === 'database' || (type !== 'custom' && databaseScanCheckbox && databaseScanCheckbox.checked) ? '1' : '0'}).then(function (status) {
 				continueRunningScan(status);
 			}).catch(function (error) {
 				var existingScanId = error.wpguardData ? parseInt(error.wpguardData.scan_id || '0', 10) : 0;

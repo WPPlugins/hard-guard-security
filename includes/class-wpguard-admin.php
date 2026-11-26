@@ -84,6 +84,8 @@ final class WPGUARD_Admin {
 					'waitingForServer'  => __( 'Waiting for the server to create the scan…', 'hard-guard-security' ),
 					'quickScan'         => __( 'Quick Scan', 'hard-guard-security' ),
 					'fullScan'          => __( 'Full Scan', 'hard-guard-security' ),
+					'customScan'        => __( 'Custom Scan', 'hard-guard-security' ),
+					'customSelection'   => __( 'Select Plugins, Themes or both before starting Custom Scan.', 'hard-guard-security' ),
 					'databaseScan'      => __( 'Database Scan', 'hard-guard-security' ),
 					'fullConfirm'       => __( 'A Full Scan can use substantial CPU and disk I/O. Start it now?', 'hard-guard-security' ),
 					'stopConfirm'       => __( 'Stop the current scan? Partial results will remain available.', 'hard-guard-security' ),

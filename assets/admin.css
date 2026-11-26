@@ -726,6 +726,17 @@
 	margin: 16px 0 22px;
 }
 
+.wpguard-custom-scan {
+	border: 1px solid #dcdcde;
+	border-radius: 7px;
+	padding: 12px 16px 16px;
+	margin: 16px 0;
+}
+
+.wpguard-custom-scan .button {
+	margin-top: 10px;
+}
+
 .wpguard-scanner-progress {
 	margin-top: 22px;
 	padding: 18px;
@@ -812,6 +823,40 @@
 .wpguard-scanner-severity.informational {
 	background: #d7f0df;
 	color: #0a5c2a;
+}
+
+/* File severity counters are links, using the existing severity palette. */
+.wpguard-scanner-card-counts {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.wpguard-scanner-finding-card .wpguard-scanner-card-counts {
+	margin-top: 12px;
+	padding-top: 10px;
+	border-top: 1px solid #dcdcde;
+}
+
+.wpguard-scanner-count-link {
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.wpguard-scanner-count-link[href]:hover {
+	text-decoration: underline;
+	filter: brightness(.94);
+}
+
+.wpguard-scanner-count-link:focus-visible,
+.wpguard-scanner-count-link[aria-current="true"] {
+	outline: 2px solid #2271b1;
+	outline-offset: 2px;
+}
+
+.wpguard-scanner-count-link[aria-disabled="true"] {
+	cursor: default;
 }
 
 .wpguard-scanner-filter {

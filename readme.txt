@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.14.7
+Stable tag: 1.18.14.12
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -39,6 +39,8 @@ https://www.youtube.com/watch?v=CKiPjClNP9A
 = Malware Scanner & Vulnerability Scanner =
 
 * Quick and Full malware scans performed locally with scan history, SHA-256 ignore rules, quarantine, and restoration.
+* Live severity counters for open file findings, with clickable filters for Critical, High, Suspicious, Low and Informational results.
+* Manual Custom Scan for installed plugin directories, theme directories, or both, with the same file detection as Full Scan. Must-use plugins, external/symlink directories, database malware and vulnerability checks are not included.
 * Optional read-only Database Malware Scanner for manual Quick/Full scans with separate SQL findings, context-aware behavioural heuristics, and SC-family persistence indicators in options/database triggers.
 * Full and Automatic scans include a separate Vulnerabilities & updates stage for WordPress Core, plugins, and themes.
 * Known-vulnerability matching is performed locally against a signed Hard Guard threat-intelligence database; plugin/theme inventory and scan results are not sent to Hard Guard.
@@ -206,6 +208,29 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.14.12 =
+* Scanner: adds an Other file findings summary card and clickable Critical, High, Suspicious, Low and Informational counters with distinct severity colors.
+* Live counters use exact open file findings by severity (including separate Low and Informational counts) for all scan modes. Severity links filter open results for the corresponding scan; the total file findings count still includes all statuses. Historical results retain their own counts.
+* No changes to malware detection rules, database schema or minimum PHP version.
+
+= 1.18.14.11 =
+* Scanner: adds manual Custom Scan with selectable Plugins, Themes, or both, including inactive components. Uses Full Scan file selection and existing malware heuristics only within the selected directories.
+* Stores the selected scope in scan history, JSON reports and notifications. No database malware scan or vulnerability check is run in Custom Scan. Existing scan modes and scheduled scans are unchanged.
+* Refuses unavailable or external selected directory roots and does not follow symlinks. No database schema changes or new PHP requirements.
+
+= 1.18.14.10 =
+* Scanner: recognizes the exact comment-only retired Really Simple Security advanced-headers.php placeholder as informational, including after plugin removal.
+* Retains full content analysis and original scores for unrecognized or modified executable files. No change to PHP requirements or database schema.
+
+= 1.18.14.9 =
+* Scanner: recognizes the documented Sucuri multiline datastore metadata format and validates its JSON records after full content analysis.
+* Preserves location findings for unrecognized data, additional threat indicators, and unknown executable files. No change to Really Simple Security detection or PHP requirements.
+
+= 1.18.14.8 =
+* Scanner: context-aware informational findings for recognized Sucuri protected data files and static Really Simple Security header configuration, only after content and installed plugin checks.
+* Retains original location scores if the file is unreadable, outside scan limits, unrecognized, or has additional scanner indicators. No directory or filename exclusions; all existing content heuristics remain enabled.
+* No database schema changes or new PHP requirements.
+
 = 1.18.14.7 =
 * Behavioural Heuristics Engine 2.0: offset-preserving PHP token analysis, bounded multi-match correlation and limited request-to-execution data-flow checks.
 * Adds static JavaScript heuristics for decoded execution, obfuscated navigation and form collection/transport in scripts and inline script blocks.

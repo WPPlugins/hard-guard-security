@@ -18,12 +18,12 @@ final class WPGUARD_Scanner {
 	private const OPTION_IGNORED_HASHES = 'wpguard_scanner_ignored_hashes';
 
 	/** @return array<string,mixed> */
-	public static function start( string $type, int $user_id, string $trigger = 'manual', bool $database_scan = false ): array {
+	public static function start( string $type, int $user_id, string $trigger = 'manual', bool $database_scan = false, string $custom_scope = '' ): array {
 		global $wpdb;
-		$type = in_array( $type, array( 'quick', 'full', 'database' ), true ) ? $type : 'quick';
+		$type = in_array( $type, array( 'quick', 'full', 'database', 'custom' ), true ) ? $type : 'quick';
 		$database_only = 'database' === $type;
 		// A database-only run cannot be turned into a file scan by an unchecked checkbox or an AJAX caller.
-		$database_scan = $database_only || $database_scan;
+		$database_scan = $database_only || ( 'custom' !== $type && $database_scan );
 		$trigger = 'automatic' === $trigger ? 'automatic' : 'manual';
 
 		$running = $wpdb->get_row( $wpdb->prepare( "SELECT id, scan_type, status, stage, total_files, processed_files, findings_count, critical_count, high_count, suspicious_count, low_count, vulnerability_count, vuln_critical_count, vuln_high_count, vuln_medium_count, vuln_low_count, outdated_count, vulnerability_db_advisories, vulnerability_db_generated, current_file, context, error_message, started_by, started_at, finished_at FROM %i WHERE status = 'running' ORDER BY id DESC LIMIT 1", self::scans_table() ) );
@@ -42,10 +42,19 @@ final class WPGUARD_Scanner {
 		if ( ! $database_only && '' === $root ) {
 			return array( 'error' => __( 'Hard Guard Security could not determine the WordPress installation directory.', 'hard-guard-security' ) );
 		}
+		$custom_roots = array();
+		if ( 'custom' === $type ) {
+			$custom_roots = self::custom_scan_roots( $custom_scope, $root );
+			if ( empty( $custom_roots ) ) {
+				return array( 'error' => __( 'Select Plugins or Themes. All selected directories must be readable, non-symlink directories inside the WordPress installation.', 'hard-guard-security' ) );
+			}
+		}
 		$context  = array(
+			'custom_scope'          => 'custom' === $type ? $custom_scope : '',
+			'custom_roots'          => $custom_roots,
 			'engine_version'        => 2,
 			'root'                  => $root,
-			'dir_queue'             => $database_only ? array() : array( $root ),
+			'dir_queue'             => $database_only ? array() : ( 'custom' === $type ? $custom_roots : array( $root ) ),
 			'directories_processed' => 0,
 			'max_bytes'             => $max_mb * MB_IN_BYTES,
 			'recent_after'          => time() - $recent * DAY_IN_SECONDS,
@@ -91,7 +100,7 @@ final class WPGUARD_Scanner {
 		try {
 			$actor = 'automatic' === $trigger ? 'WP-Cron' : wp_get_current_user()->user_login;
 			$message = 'automatic' === $trigger ? __( 'An automatic security scan was started.', 'hard-guard-security' ) : ( $database_only ? __( 'A database-only malware scan was started.', 'hard-guard-security' ) : __( 'A manual malware scan was started.', 'hard-guard-security' ) );
-			WPGUARD_Logger::log( 'scanner_started', WPGUARD_IP::client_ip(), $actor, $message, array( 'scan_id' => $scan_id, 'type' => $type, 'trigger' => $trigger, 'database_scan' => $database_scan ? 1 : 0 ), false );
+			WPGUARD_Logger::log( 'scanner_started', WPGUARD_IP::client_ip(), $actor, $message, array( 'scan_id' => $scan_id, 'type' => $type, 'trigger' => $trigger, 'database_scan' => $database_scan ? 1 : 0, 'custom_scope' => $context['custom_scope'] ), false );
 		} catch ( Throwable $exception ) {
 			/* A logging problem must never invalidate a scan that was already created. */
 			if ( defined( 'WP_DEBUG_LOG' ) && WP_DEBUG_LOG ) {
@@ -218,11 +227,13 @@ final class WPGUARD_Scanner {
 
 		$context = self::decode_context( $scan );
 		$database_state = isset( $context['database_scan'] ) && is_array( $context['database_scan'] ) ? $context['database_scan'] : array();
+		$file_severity_counts = self::open_file_severity_counts( $scan_id );
 
 		return array(
 			'scan_id'          => (int) $scan->id,
 			'type'             => (string) $scan->scan_type,
-			'type_label'       => self::scan_type_label( (string) $scan->scan_type ),
+			'type_label'       => self::scan_display_label( $scan ),
+			'custom_scope'     => 'custom' === (string) $scan->scan_type ? (string) ( $context['custom_scope'] ?? '' ) : '',
 			'status'           => (string) $scan->status,
 			'status_label'     => self::scan_status_label( (string) $scan->status ),
 			'stage'            => $stage,
@@ -231,6 +242,7 @@ final class WPGUARD_Scanner {
 			'total_files'      => $total,
 			'processed_files'  => $processed,
 			'findings_count'   => (int) $scan->findings_count,
+			'file_severity_counts' => $file_severity_counts,
 			'critical_count'   => (int) $scan->critical_count,
 			'high_count'       => (int) $scan->high_count,
 			'suspicious_count' => (int) $scan->suspicious_count,
@@ -314,6 +326,23 @@ final class WPGUARD_Scanner {
 			return $wpdb->get_results( $wpdb->prepare( "SELECT id, scan_id, severity, score, relative_path, path_hash, file_hash, file_size, modified_at, line_number, rules, excerpt, checksum_status, status, created_at FROM %i WHERE scan_id = %d AND status = %s ORDER BY FIELD(severity,'critical','high','suspicious','low','informational'), score DESC, id ASC LIMIT %d OFFSET %d", $table, $scan_id, $status, $limit, $offset ) );
 		}
 		return $wpdb->get_results( $wpdb->prepare( "SELECT id, scan_id, severity, score, relative_path, path_hash, file_hash, file_size, modified_at, line_number, rules, excerpt, checksum_status, status, created_at FROM %i WHERE scan_id = %d ORDER BY FIELD(severity,'critical','high','suspicious','low','informational'), score DESC, id ASC LIMIT %d OFFSET %d", $table, $scan_id, $limit, $offset ) );
+	}
+
+	/** Exact open file findings by severity; independent of legacy summary counters. */
+	public static function open_file_severity_counts( int $scan_id ): array {
+		global $wpdb;
+		$counts = array_fill_keys( array( 'critical', 'high', 'suspicious', 'low', 'informational' ), 0 );
+		if ( $scan_id < 1 ) {
+			return $counts;
+		}
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT severity, COUNT(*) AS total FROM %i WHERE scan_id = %d AND status = 'open' GROUP BY severity", self::findings_table(), $scan_id ) );
+		foreach ( (array) $rows as $row ) {
+			$severity = (string) ( $row->severity ?? '' );
+			if ( array_key_exists( $severity, $counts ) ) {
+				$counts[ $severity ] = max( 0, (int) ( $row->total ?? 0 ) );
+			}
+		}
+		return $counts;
 	}
 
 	public static function findings_count( int $scan_id, string $severity = '', string $status = '' ): int {
@@ -738,7 +767,7 @@ final class WPGUARD_Scanner {
 			}
 
 			$current = self::relative_path( $directory );
-			if ( ! self::path_inside_root( $directory ) || ! is_dir( $directory ) || is_link( $directory ) || self::skip_directory( $directory, (string) $scan->scan_type ) ) {
+			if ( ( 'custom' === (string) $scan->scan_type && ! self::custom_path_allowed( $directory, $context ) ) || ! self::path_inside_root( $directory ) || ! is_dir( $directory ) || is_link( $directory ) || self::skip_directory( $directory, (string) $scan->scan_type ) ) {
 				++$context['directories_processed'];
 				continue;
 			}
@@ -865,7 +894,7 @@ final class WPGUARD_Scanner {
 	private static function scan_file_row( $scan, $row ): void {
 		global $wpdb;
 		$absolute = self::absolute_path( (string) $row->relative_path );
-		if ( ! is_file( $absolute ) || is_link( $absolute ) || ! self::path_inside_root( $absolute ) ) {
+		if ( ( 'custom' === (string) $scan->scan_type && ! self::custom_path_allowed( $absolute, self::decode_context( $scan ) ) ) || ! is_file( $absolute ) || is_link( $absolute ) || ! self::path_inside_root( $absolute ) ) {
 			// Missing Core files belong to Tools > File Integrity, not Scanner.
 			$wpdb->update( self::scan_files_table(), array( 'status' => 'missing' ), array( 'id' => (int) $row->id ) );
 			return;
@@ -917,6 +946,8 @@ final class WPGUARD_Scanner {
 				$analysis = self::analyse_content( $content, (string) $row->relative_path );
 				$rules = array_merge( $rules, $analysis['rules'] );
 				$rules = array_merge( $rules, self::linked_backdoor_loader_rules( $content, $absolute, $analysis['rules'] ) );
+				// Only reclassify a location-only finding after the complete content analysis.
+				$rules = self::contextual_location_rules( $rules, $content, (string) $row->relative_path );
 				$excerpt = $analysis['excerpt'];
 				$line = $analysis['line'];
 				if ( self::is_htaccess_path( $relative_lower ) && ( WPGUARD_Settings::get( 'suspicious_htaccess_scanner' ) || self::is_upload_path( $relative_lower ) ) && class_exists( 'WPGUARD_Server_Rules_Guard', false ) ) {
@@ -936,6 +967,173 @@ final class WPGUARD_Scanner {
 			self::add_finding( (int) $scan->id, $score, (string) $row->relative_path, $hash, $size, $mtime, $rules, $excerpt, $checksum_status, $line );
 		}
 		$wpdb->update( self::scan_files_table(), array( 'status' => 'scanned', 'actual_hash' => $hash ), array( 'id' => (int) $row->id ) );
+	}
+
+	/**
+	 * Reclassify only a sole location finding, never suppress content findings.
+	 * Installed plugin files are supporting context, not a trust or integrity proof.
+	 * Unreadable/oversized files never reach this method.
+	 *
+	 * @param array<int,array<string,mixed>> $rules Existing location and content findings.
+	 * @return array<int,array<string,mixed>>
+	 */
+	private static function contextual_location_rules( array $rules, string $content, string $relative_path ): array {
+		if ( 1 !== count( $rules ) ) {
+			return $rules;
+		}
+		$relative = self::clean_relative( $relative_path );
+		$code = (string) ( $rules[0]['code'] ?? '' );
+		if ( 'php_in_uploads' === $code ) {
+			$uploads = wp_get_upload_dir();
+			$base = empty( $uploads['basedir'] ) ? '' : self::relative_path( (string) $uploads['basedir'] );
+			if ( '' === $base || self::is_absolute_filesystem_path( $base ) || dirname( $relative ) !== trailingslashit( $base ) . 'sucuri' ) {
+				return $rules;
+			}
+			$names = array( 'auditlogs', 'auditqueue', 'failedlogins', 'hookdata', 'ignorescanning', 'integrity', 'lastlogins', 'plugindata', 'settings', 'sitecheck', 'trustip', 'vulnerabilities' );
+			if ( ! in_array( basename( $relative ), array_map( static function ( $name ) { return 'sucuri-' . $name . '.php'; }, $names ), true )
+				|| ! self::is_sucuri_data_file( $content, basename( $relative ) )
+				|| ! self::context_plugin_present( array( 'sucuri-scanner/sucuri.php' ), 'Sucuri Security' ) ) {
+				return $rules;
+			}
+			return array( array(
+				'code' => 'context_sucuri_data_file',
+				'label' => __( 'Recognized Sucuri protected data file; no other scanner indicators detected. This is not an integrity verification.', 'hard-guard-security' ),
+				'score' => 5,
+			) );
+		}
+		// Really Simple Security can leave an inert marker after retiring its header file.
+		// Match the complete content, not just its name or a comment prefix. This
+		// marker is non-executable even if the originating plugin was uninstalled.
+		if ( 'unexpected_php_wp_content_root' === $code && 'wp-content/advanced-headers.php' === $relative
+			&& self::is_retired_security_header_file( $content ) ) {
+			return array( array(
+				'code' => 'context_retired_security_headers',
+				'label' => __( 'Recognized retired security-header placeholder containing only comments. No executable statements detected.', 'hard-guard-security' ),
+				'score' => 5,
+			) );
+		}
+		if ( 'unexpected_php_wp_content_root' === $code && 'wp-content/advanced-headers.php' === $relative
+			&& self::is_static_security_header_file( $content )
+			&& self::context_plugin_present( array( 'really-simple-ssl/rlrsssl-really-simple-ssl.php', 'really-simple-ssl-pro/really-simple-ssl-pro.php', 'really-simple-ssl-pro/really-simple-ssl-pro-multisite.php', 'really-simple-ssl-pro/rlrsssl-really-simple-ssl-pro.php' ), 'Really Simple' ) ) {
+			return array( array(
+				'code' => 'context_static_security_headers',
+				'label' => __( 'Recognized static security-header configuration associated with Really Simple Security; no other scanner indicators detected. Review header values separately.', 'hard-guard-security' ),
+				'score' => 5,
+			) );
+		}
+		return $rules;
+	}
+
+	/** Recognize only the complete, inert retired header-file marker. */
+	private static function is_retired_security_header_file( string $content ): bool {
+		return 1 === preg_match( '/\A<\?php\r?\n\/\/ This file was created by Really Simple Security\r?\n\/\/ It is no longer used and safe to delete(?:\r?\n)?\z/D', $content );
+	}
+
+	/** Check installed plugin metadata without including or executing its code. */
+	private static function context_plugin_present( array $paths, string $name_prefix ): bool {
+		if ( ! defined( 'WP_PLUGIN_DIR' ) || ! function_exists( 'get_file_data' ) ) {
+			return false;
+		}
+		foreach ( $paths as $path ) {
+			$file = trailingslashit( WP_PLUGIN_DIR ) . $path;
+			if ( ! is_file( $file ) || ! is_readable( $file ) || is_link( $file ) ) {
+				continue;
+			}
+			$headers = get_file_data( $file, array( 'Name' => 'Plugin Name' ) );
+			if ( 0 === strpos( (string) ( $headers['Name'] ?? '' ), $name_prefix ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Validate Sucuri's legacy guard or its documented cache metadata and JSON records. */
+	private static function is_sucuri_data_file( string $content, string $basename ): bool {
+		$metadata = false;
+		if ( preg_match( '/\A<\?php[ \t]+exit[ \t]*\([ \t]*0[ \t]*\)[ \t]*;[ \t]*\?>/D', $content, $match ) ) {
+			// Legacy protected data, including the last-login log.
+		} elseif ( preg_match( '/\A<\?php\r?\n\/\/ datastore=([a-z]+);\r?\n\/\/ created_on=[0-9]{1,12};\r?\n\/\/ updated_on=[0-9]{1,12};\r?\nexit\(0\);\r?\n\?>\r?\n/D', $content, $match ) && 'sucuri-' . $match[1] . '.php' === $basename ) {
+			$metadata = true;
+		} else {
+			return false;
+		}
+		$data = substr( $content, strlen( $match[0] ) );
+		// Preserve the existing conservative content checks; never ignore executable markup.
+		if ( false !== strpos( $data, '<?' ) || preg_match( '/[\x00-\x08\x0B\x0C\x0E-\x1F]|<\s*(?:script|iframe)\b/i', $data ) ) {
+			return false;
+		}
+		if ( $metadata ) {
+			// Cache entries use an alphanumeric/underscore key followed by JSON, one per line.
+			// No deserialization or execution; only validate the record grammar.
+			foreach ( explode( "\n", $data ) as $line ) {
+				$line = trim( $line );
+				if ( '' === $line ) {
+					continue;
+				}
+				$separator = strpos( $line, ':' );
+				if ( false === $separator || ! preg_match( '/\A[A-Za-z0-9_]+\z/D', substr( $line, 0, $separator ) ) ) {
+					return false;
+				}
+				json_decode( substr( $line, $separator + 1 ), true, 128 );
+				if ( JSON_ERROR_NONE !== json_last_error() ) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * A deliberately narrow grammar: literal security header calls only, with an
+	 * optional headers_sent guard. Anything more complex remains review-worthy.
+	 * No PHP execution, interpolation, variable reads, or general function calls.
+	 */
+	private static function is_static_security_header_file( string $content ): bool {
+		if ( strlen( $content ) > 64 * 1024 || 0 !== strpos( $content, '<?php' ) ) {
+			return false;
+		}
+		try {
+			$tokens = token_get_all( $content, TOKEN_PARSE );
+		} catch ( Throwable $exception ) {
+			return false;
+		}
+		$parts = array();
+		foreach ( $tokens as $token ) {
+			if ( is_array( $token ) && in_array( $token[0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_OPEN_TAG ), true ) ) {
+				continue;
+			}
+			if ( is_array( $token ) && T_CLOSE_TAG === $token[0] ) {
+				$parts[] = '?>';
+				continue;
+			}
+			$parts[] = is_array( $token ) ? $token[1] : $token;
+		}
+		if ( '?>' === end( $parts ) ) {
+			array_pop( $parts );
+		}
+		// An optional single guard around all header calls.
+		if ( array( 'if', '(', '!', 'headers_sent', '(', ')', ')', '{' ) === array_slice( $parts, 0, 8 ) ) {
+			if ( '}' !== end( $parts ) ) { return false; }
+			$parts = array_slice( $parts, 8, -1 );
+		}
+		$names = array( 'strict-transport-security', 'content-security-policy', 'content-security-policy-report-only', 'x-content-type-options', 'x-frame-options', 'x-xss-protection', 'referrer-policy', 'permissions-policy', 'cross-origin-opener-policy', 'cross-origin-resource-policy', 'cross-origin-embedder-policy', 'x-permitted-cross-domain-policies', 'x-download-options', 'x-dns-prefetch-control', 'expect-ct' );
+		$count = count( $parts );
+		if ( 0 === $count ) { return false; }
+		for ( $i = 0; $i < $count; ) {
+			if ( 'header' !== ( $parts[$i++] ?? '' ) || '(' !== ( $parts[$i++] ?? '' ) ) { return false; }
+			$literal = $parts[$i++] ?? '';
+			// Reject escapes, interpolation, nonliteral arguments and control characters.
+			if ( strlen( $literal ) < 3 || ! in_array( $literal[0], array( "'", '"' ), true ) || substr( $literal, -1 ) !== $literal[0] ) { return false; }
+			$value = substr( $literal, 1, -1 );
+			if ( false !== strpos( $value, $literal[0] ) || false !== strpos( $value, '\\' ) || false !== strpos( $value, '$' ) || preg_match( '/[\x00-\x1F\x7F]/', $value )
+				|| ! preg_match( '/\A([A-Za-z-]+):[ \t]*\S.*\z/D', $value, $match ) || ! in_array( strtolower( $match[1] ), $names, true ) ) { return false; }
+			if ( ',' === ( $parts[$i] ?? '' ) ) {
+				++$i;
+				if ( ! in_array( $parts[$i++] ?? '', array( 'true', 'false' ), true ) ) { return false; }
+			}
+			if ( ')' !== ( $parts[$i++] ?? '' ) || ';' !== ( $parts[$i++] ?? '' ) ) { return false; }
+		}
+		return true;
 	}
 
 	/**
@@ -1667,6 +1865,12 @@ final class WPGUARD_Scanner {
 				return __( 'Admin JavaScript conceals Wordfence scan exclusions from the settings form.', 'hard-guard-security' );
 			case 'unexpected_executable_core_file':
 				return __( 'Unexpected executable file in a WordPress core directory.', 'hard-guard-security' );
+			case 'context_sucuri_data_file':
+				return __( 'Recognized Sucuri protected data file; no other scanner indicators detected. This is not an integrity verification.', 'hard-guard-security' );
+			case 'context_retired_security_headers':
+				return __( 'Recognized retired security-header placeholder containing only comments. No executable statements detected.', 'hard-guard-security' );
+			case 'context_static_security_headers':
+				return __( 'Recognized static security-header configuration associated with Really Simple Security; no other scanner indicators detected. Review header values separately.', 'hard-guard-security' );
 			case 'php_in_uploads':
 				return __( 'Executable PHP-like file in the uploads directory.', 'hard-guard-security' );
 			case 'double_extension':
@@ -1787,6 +1991,9 @@ final class WPGUARD_Scanner {
 			'js_obfuscated_redirect',
 			'js_form_collection_transport',
 			'unexpected_executable_core_file',
+			'context_sucuri_data_file',
+			'context_retired_security_headers',
+			'context_static_security_headers',
 			'php_in_uploads',
 			'double_extension',
 			'decoder_execution_chain',
@@ -1840,6 +2047,9 @@ final class WPGUARD_Scanner {
 			'JavaScript combines decoding with a browser navigation operation. Review the destination.',
 			'JavaScript combines form data collection, event handling, decoding and outbound requests. Review the destination and purpose.',
 			'Unexpected executable file in a WordPress core directory.',
+			'Recognized Sucuri protected data file; no other scanner indicators detected. This is not an integrity verification.',
+			'Recognized retired security-header placeholder containing only comments. No executable statements detected.',
+			'Recognized static security-header configuration associated with Really Simple Security; no other scanner indicators detected. Review header values separately.',
 			'Executable PHP-like file in the uploads directory.',
 			'File uses a media/document extension followed by an executable PHP extension.',
 			'Decoded or decompressed data is passed directly to eval() or assert().',
@@ -2002,7 +2212,9 @@ final class WPGUARD_Scanner {
 		if ( ! $scan || 'running' !== (string) $scan->status ) {
 			return;
 		}
-		WPGUARD_Database_Scanner::audit_security_posture( $scan_id );
+		if ( 'custom' !== (string) $scan->scan_type ) {
+			WPGUARD_Database_Scanner::audit_security_posture( $scan_id );
+		}
 		$wpdb->update( self::scans_table(), array( 'status' => 'completed', 'stage' => 'completed', 'processed_files' => (int) $scan->total_files, 'current_file' => '', 'finished_at' => current_time( 'mysql', true ) ), array( 'id' => $scan_id ) );
 		$scan = self::get_scan( $scan_id );
 		$automatic = self::is_automatic_scan( $scan );
@@ -2043,7 +2255,7 @@ final class WPGUARD_Scanner {
 					/* translators: %d: scan ID. */
 					sprintf( __( 'Scan ID: %d', 'hard-guard-security' ), (int) $scan->id ),
 					/* translators: %s: scan type. */
-					sprintf( __( 'Type: %s', 'hard-guard-security' ), self::scan_type_label( (string) $scan->scan_type ) ),
+					sprintf( __( 'Type: %s', 'hard-guard-security' ), self::scan_display_label( $scan ) ),
 					/* translators: %s: scan trigger. */
 					sprintf( __( 'Run: %s', 'hard-guard-security' ), self::scan_trigger_label( $scan ) ),
 					/* translators: %d: number of critical findings. */
@@ -2208,6 +2420,57 @@ final class WPGUARD_Scanner {
 	}
 
 	/** @return array<int,array<string,string>> */
+	/** Resolve only administrator-selected, WordPress-defined directory groups. */
+	private static function custom_scan_roots( string $scope, string $root ): array {
+		if ( ! in_array( $scope, array( 'plugins', 'themes', 'plugins_themes' ), true ) ) {
+			return array();
+		}
+		$directories = array();
+		if ( 'themes' !== $scope ) {
+			$directories[] = WP_PLUGIN_DIR;
+		}
+		if ( 'plugins' !== $scope ) {
+			global $wp_theme_directories;
+			$directories = array_merge( $directories, ! empty( $wp_theme_directories ) && is_array( $wp_theme_directories ) ? $wp_theme_directories : array( get_theme_root() ) );
+		}
+		$roots = array();
+		foreach ( $directories as $directory ) {
+			$directory = self::normalise( (string) $directory );
+			if ( $directory === $root || ! self::custom_real_path_inside( $directory, $root ) || ! is_dir( $directory ) || ! is_readable( $directory ) || self::skip_directory( $directory, 'custom' ) ) {
+				return array();
+			}
+			$roots[] = $directory;
+		}
+		return array_values( array_unique( $roots ) );
+	}
+
+	/** Refuse symlinks (including intermediate components), traversal and external paths. */
+	private static function custom_real_path_inside( string $path, string $root ): bool {
+		$path = self::normalise( $path );
+		$root = self::normalise( $root );
+		if ( '' === $root || 0 !== strpos( $path . '/', $root . '/' ) || $path === $root || ! self::safe_relative( substr( $path, strlen( $root ) + 1 ) ) ) {
+			return false;
+		}
+		$real_root = realpath( $root );
+		$real_path = realpath( $path );
+		if ( false === $real_root || false === $real_path ) {
+			return false;
+		}
+		return self::normalise( $real_path ) === self::normalise( $real_root ) . substr( $path, strlen( $root ) ) && ! is_link( $path );
+	}
+
+	private static function custom_path_allowed( string $path, array $context ): bool {
+		$path = self::normalise( $path );
+		$root = self::normalise( WPGUARD_Filesystem::wordpress_root_dir() );
+		foreach ( (array) ( $context['custom_roots'] ?? array() ) as $directory ) {
+			$directory = self::normalise( (string) $directory );
+			if ( '' !== $directory && 0 === strpos( $path . '/', $directory . '/' ) && self::custom_real_path_inside( $path, $root ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private static function plugin_queue(): array {
 		// Retained for compatibility with older serialized scan state.
 		return array();
@@ -2215,6 +2478,9 @@ final class WPGUARD_Scanner {
 
 	/** @param array<string,mixed> $context */
 	private static function should_queue_actual( string $relative, string $type, int $size, int $mtime, array $context ): bool {
+		if ( 'custom' === $type && ( ! self::safe_relative( $relative ) || ! self::custom_path_allowed( self::absolute_path( $relative ), $context ) ) ) {
+			return false;
+		}
 		$relative = strtolower( self::clean_relative( $relative ) );
 		if ( '' === $relative || self::is_quarantine_path( $relative ) ) {
 			return false;
@@ -2229,7 +2495,7 @@ final class WPGUARD_Scanner {
 		if ( self::is_core_directory_path( $relative ) ) {
 			return true;
 		}
-		if ( 'full' === $type ) {
+		if ( in_array( $type, array( 'full', 'custom' ), true ) ) {
 			return self::is_executable_path( $relative ) || self::is_double_extension( $relative ) || ( $size <= $max_bytes && self::content_scannable( $relative, $size ) && ( self::hidden_php_target( $relative ) || in_array( strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) ), array( '', 'js', 'mjs', 'cjs', 'html', 'htm', 'bak', 'tmp', 'dat', 'old' ), true ) ) );
 		}
 		if ( self::is_upload_path( $relative ) ) {
@@ -2400,10 +2666,26 @@ final class WPGUARD_Scanner {
 		return $labels[ $status ] ?? $status;
 	}
 
+	public static function scan_display_label( $scan ): string {
+		$label = self::scan_type_label( (string) $scan->scan_type );
+		if ( 'custom' !== (string) $scan->scan_type ) {
+			return $label;
+		}
+		$context = self::decode_context( $scan );
+		$scopes = array(
+			'plugins' => __( 'Plugins', 'hard-guard-security' ),
+			'themes' => __( 'Themes', 'hard-guard-security' ),
+			'plugins_themes' => __( 'Plugins and Themes', 'hard-guard-security' ),
+		);
+		$scope = (string) ( $context['custom_scope'] ?? '' );
+		return isset( $scopes[ $scope ] ) ? $label . ' — ' . $scopes[ $scope ] : $label;
+	}
+
 	public static function scan_type_label( string $type ): string {
 		$labels = array(
 			'quick' => __( 'Quick Scan', 'hard-guard-security' ),
 			'full'  => __( 'Full Scan', 'hard-guard-security' ),
+			'custom' => __( 'Custom Scan', 'hard-guard-security' ),
 			'database' => __( 'Database Scan', 'hard-guard-security' ),
 		);
 		return $labels[ $type ] ?? $type;

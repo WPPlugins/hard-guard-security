@@ -708,7 +708,6 @@ final class WPGUARD_Admin {
 							</select></span></label>
 							<?php $this->tweak_checkbox( 'ssl_frame_options_enabled', __( 'Clickjacking protection', 'hard-guard-security' ), __( 'Adds X-Frame-Options. DENY can break page builders, previews, checkout, or integrations.', 'hard-guard-security' ), $s ); ?>
 							<label class="wpguard-tweak-option"><span class="wpguard-tweak-control"><strong><?php esc_html_e( 'Frame policy', 'hard-guard-security' ); ?></strong></span><span class="description"><select name="ssl_frame_options"><option value="SAMEORIGIN" <?php selected( (string) $s['ssl_frame_options'], 'SAMEORIGIN' ); ?>>SAMEORIGIN</option><option value="DENY" <?php selected( (string) $s['ssl_frame_options'], 'DENY' ); ?>>DENY</option></select></span></label>
-							<?php $this->tweak_checkbox( 'ssl_x_xss_protection_zero', __( 'Disable the legacy browser XSS filter', 'hard-guard-security' ), __( 'Adds X-XSS-Protection: 0. The old “1; mode=block” filter is deprecated.', 'hard-guard-security' ), $s ); ?>
 							<?php $this->tweak_checkbox( 'ssl_permissions_policy_enabled', __( 'Set Permissions-Policy', 'hard-guard-security' ), __( 'Restricts access to selected browser features. Incorrect settings can block camera, microphone, location, or payment functionality used by the site or embedded content.', 'hard-guard-security' ), $s, true ); ?>
 							<label class="wpguard-tweak-option"><span class="wpguard-tweak-control"><strong><?php esc_html_e( 'Camera access', 'hard-guard-security' ); ?></strong></span><span class="description"><select name="ssl_permissions_camera">
 								<option value="default" <?php selected( (string) $s['ssl_permissions_camera'], 'default' ); ?>><?php esc_html_e( 'Browser default — omit directive', 'hard-guard-security' ); ?></option>
@@ -736,7 +735,7 @@ final class WPGUARD_Admin {
 					</div>
 				</div>
 
-				<div class="notice notice-info inline"><p><strong><?php esc_html_e( 'Not included:', 'hard-guard-security' ); ?></strong> <?php esc_html_e( 'Expect-CT is obsolete. Hard Guard Security also does not enable X-XSS-Protection: 1; mode=block because that browser filter is deprecated.', 'hard-guard-security' ); ?></p></div>
+				<div class="notice notice-info inline"><p><strong><?php esc_html_e( 'Not included:', 'hard-guard-security' ); ?></strong> <?php esc_html_e( 'Expect-CT and X-XSS-Protection are obsolete and are not sent by Hard Guard Security. The Security Headers Scan still checks X-XSS-Protection.', 'hard-guard-security' ); ?></p></div>
 				<?php submit_button( __( 'Save SSL settings', 'hard-guard-security' ) ); ?>
 			</form>
 
@@ -1356,7 +1355,7 @@ Integration account: editor or custom least-privilege role', 'hard-guard-securit
 					<div><h3><?php esc_html_e( 'Fix local mixed content', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Rewrites only resources using this site’s own hostname in generated output. It does not permanently edit the database and does not blindly upgrade third-party URLs.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'Upgrade insecure requests', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'The CSP directive asks the browser to upgrade insecure resources. Test carefully because an external HTTP-only image, script, font, or iframe will fail.', 'hard-guard-security' ); ?></p></div>
 					<div><h3><?php esc_html_e( 'HSTS', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'After receiving HSTS over HTTPS, a browser remembers to use HTTPS. Start with 5 minutes and increase gradually only after the site, subdomains, mail, APIs, and control panels have been audited.', 'hard-guard-security' ); ?></p></div>
-					<div><h3><?php esc_html_e( 'Security headers', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'nosniff reduces MIME confusion, Referrer-Policy limits URL disclosure, and frame protection reduces clickjacking. The live scan validates header values and distinguishes a full content-restricting CSP from the limited upgrade-insecure-requests directive. PHP headers cover only responses that reach WordPress, while the live scan also sees headers added by hosting or a CDN.', 'hard-guard-security' ); ?></p><ul><li><?php esc_html_e( 'Prevent MIME sniffing', 'hard-guard-security' ); ?></li><li><?php esc_html_e( 'Set Referrer-Policy', 'hard-guard-security' ); ?></li><li><?php esc_html_e( 'Clickjacking protection', 'hard-guard-security' ); ?>: <code>SAMEORIGIN</code> / <code>DENY</code></li><li><?php esc_html_e( 'Disable the legacy browser XSS filter', 'hard-guard-security' ); ?>: <code>X-XSS-Protection: 0</code></li><li><?php esc_html_e( 'Remove X-Powered-By', 'hard-guard-security' ); ?></li></ul></div>
+					<div><h3><?php esc_html_e( 'Security headers', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'nosniff reduces MIME confusion, Referrer-Policy limits URL disclosure, and frame protection reduces clickjacking. The live scan validates header values and distinguishes a full content-restricting CSP from the limited upgrade-insecure-requests directive. PHP headers cover only responses that reach WordPress, while the live scan also sees headers added by hosting or a CDN.', 'hard-guard-security' ); ?></p><ul><li><?php esc_html_e( 'Prevent MIME sniffing', 'hard-guard-security' ); ?></li><li><?php esc_html_e( 'Set Referrer-Policy', 'hard-guard-security' ); ?></li><li><?php esc_html_e( 'Clickjacking protection', 'hard-guard-security' ); ?>: <code>SAMEORIGIN</code> / <code>DENY</code></li><li><?php esc_html_e( 'Remove X-Powered-By', 'hard-guard-security' ); ?></li></ul></div>
 					<div><h3><?php esc_html_e( 'Permissions-Policy', 'hard-guard-security' ); ?></h3><p><?php esc_html_e( 'Configure camera, microphone, geolocation, and payment access independently. Use browser defaults for features required by the site, and test checkout, embedded content, video calls, maps, and location-based forms after every change.', 'hard-guard-security' ); ?></p></div>
 				</div>
 				<div class="wpguard-help-example"><strong><?php esc_html_e( 'Safe rollout example', 'hard-guard-security' ); ?></strong><pre><code><?php echo esc_html( __( '1. Run Certificate Health Check.
@@ -1368,7 +1367,7 @@ Integration account: editor or custom least-privilege role', 'hard-guard-securit
 7. Enable HSTS with max-age=300 and increase gradually.
 8. Use includeSubDomains/preload only after auditing every subdomain.', 'hard-guard-security' ) ); ?></code></pre></div>
 				<p><?php esc_html_e( 'Scanner can run manually or automatically on a configurable day interval, and its latest results are stored locally in WordPress. A scan can be incomplete when loopback requests, outbound connections, DNS, OpenSSL, or remote access are restricted by the hosting provider.', 'hard-guard-security' ); ?></p>
-				<p><?php esc_html_e( 'Hard Guard Security intentionally omits Expect-CT because it is obsolete. It also does not use X-XSS-Protection: 1; mode=block; the optional legacy setting sends X-XSS-Protection: 0 instead.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'Hard Guard Security does not send Expect-CT or X-XSS-Protection because these headers are obsolete. The live scan accepts an absent X-XSS-Protection header or a value of 0 and warns about other or conflicting values. Existing manually configured server or CDN headers are not changed.', 'hard-guard-security' ); ?></p>
 				<p><a href="<?php echo esc_url( $links['wordpress_https'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'WordPress HTTPS guidance ↗', 'hard-guard-security' ); ?></a> · <a href="<?php echo esc_url( $links['mdn_hsts'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'HSTS reference ↗', 'hard-guard-security' ); ?></a> · <a href="<?php echo esc_url( $links['hsts_preload'] ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'HSTS preload service ↗', 'hard-guard-security' ); ?></a></p>
 			</section>
 
@@ -1656,7 +1655,6 @@ SYMLINK = symbolic link in the WordPress root, wp-admin, or wp-includes; the sca
 			'ssl_nosniff',
 			'ssl_referrer_policy_enabled',
 			'ssl_frame_options_enabled',
-			'ssl_x_xss_protection_zero',
 			'ssl_permissions_policy_enabled',
 			'ssl_remove_powered_by',
 		);

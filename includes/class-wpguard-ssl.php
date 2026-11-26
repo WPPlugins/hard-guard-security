@@ -170,10 +170,6 @@ final class WPGUARD_SSL {
 			$frame = 'DENY' === strtoupper( (string) $settings['ssl_frame_options'] ) ? 'DENY' : 'SAMEORIGIN';
 			header( 'X-Frame-Options: ' . $frame, true );
 		}
-		if ( ! empty( $settings['ssl_x_xss_protection_zero'] ) ) {
-			// Modern browsers removed the old XSS auditor. Explicit zero prevents unsafe legacy filtering.
-			header( 'X-XSS-Protection: 0', true );
-		}
 		if ( ! empty( $settings['ssl_permissions_policy_enabled'] ) ) {
 			$permissions_policy = self::permissions_policy_value( $settings );
 			if ( '' !== $permissions_policy ) {
@@ -315,9 +311,6 @@ final class WPGUARD_SSL {
 		}
 		if ( ! empty( $settings['ssl_frame_options_enabled'] ) ) {
 			$headers['X-Frame-Options'] = 'DENY' === strtoupper( (string) $settings['ssl_frame_options'] ) ? 'DENY' : 'SAMEORIGIN';
-		}
-		if ( ! empty( $settings['ssl_x_xss_protection_zero'] ) ) {
-			$headers['X-XSS-Protection'] = '0';
 		}
 		if ( ! empty( $settings['ssl_permissions_policy_enabled'] ) ) {
 			$permissions_policy = self::permissions_policy_value( $settings );

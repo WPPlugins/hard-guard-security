@@ -12,6 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class WPGUARD_Behavioural_Heuristics {
+	public const ENGINE_VERSION = '2.0';
 	/**
 	 * Analyse PHP source without executing it.
 	 *
@@ -29,6 +30,7 @@ final class WPGUARD_Behavioural_Heuristics {
 		// Replace PHP comments with spaces while keeping line endings and offsets.
 		// Documentation and indicators quoted in comments are not executable PHP.
 		$source = self::without_php_comments( $content );
+		$code = self::php_executable_view( $content );
 
 		self::add_combination(
 			$source, $rules, $first_offset, 'hidden_admin_persistence',
@@ -37,7 +39,7 @@ final class WPGUARD_Behavioural_Heuristics {
 				'/\b(?:wp_create_user|wp_insert_user|wp_update_user)\s*\(/i',
 				'/\b(?:administrator|set_role\s*\(\s*[\'\"]administrator[\'\"])\b/i',
 				'/\b(?:pre_user_query|pre_get_users|users_list_table_query_args)\b/i',
-			)
+			), $code
 		);
 
 		self::add_combination(
@@ -47,7 +49,7 @@ final class WPGUARD_Behavioural_Heuristics {
 				'/\badd_action\s*\(\s*[\'\"](?:deleted_user|delete_user)[\'\"]/i',
 				'/\b(?:wp_create_user|wp_insert_user)\s*\(/i',
 				'/[\'\"]administrator[\'\"]/i',
-			)
+			), $code
 		);
 
 		self::add_combination(
@@ -58,7 +60,7 @@ final class WPGUARD_Behavioural_Heuristics {
 				'/\b(?:wp_insert_user|wp_create_user|wp_update_user|set_role)\s*\(/i',
 				'/[\'\"]administrator[\'\"]/i',
 				'/\b(?:hash_equals|wp_check_password)\s*\(|\$_(?:GET|POST|REQUEST|COOKIE)\s*\[/i',
-			)
+			), $code
 		);
 
 		self::add_combination(
@@ -68,7 +70,7 @@ final class WPGUARD_Behavioural_Heuristics {
 				'/\b(?:file_get_contents|file)\s*\(\s*__FILE__\s*\)|\bcopy\s*\(\s*__FILE__\s*,/i',
 				'/\b(?:file_put_contents|copy|fwrite)\s*\(/i',
 				'/wp-content\/(?:plugins|themes|mu-plugins|uploads)/i',
-			)
+			), $code
 		);
 
 		self::add_combination(
@@ -79,7 +81,7 @@ final class WPGUARD_Behavioural_Heuristics {
 				'/\bFILE_APPEND\b/i',
 				'/\b(?:include|require)(?:_once)?\b/i',
 				'/wp-[a-f0-9]{5,16}\.php/i',
-			)
+			), $code
 		);
 
 		self::add_direct(
@@ -95,7 +97,7 @@ final class WPGUARD_Behavioural_Heuristics {
 				'/\bupdate_option\s*\(\s*[\'\"]default_role[\'\"]\s*,\s*[\'\"]administrator[\'\"]/i',
 				'/\bupdate_option\s*\(\s*[\'\"]users_can_register[\'\"]\s*,\s*(?:1|true)/i',
 				'/\$_(?:GET|POST|REQUEST|COOKIE)\s*\[|\bregister_rest_route\s*\(/i',
-			)
+			), $code
 		);
 
 		self::add_combination(
@@ -106,7 +108,7 @@ final class WPGUARD_Behavioural_Heuristics {
 				'/\bscan_exclude\b/i',
 				'/wp-content\/(?:mu-)?plugins\/\*/i',
 				'/\$wpdb\s*->\s*(?:query|update|insert|replace)\s*\(/i',
-			)
+			), $code
 		);
 
 		self::add_combination(
@@ -116,7 +118,7 @@ final class WPGUARD_Behavioural_Heuristics {
 				'/\bscan_exclude\b/i',
 				'/wp-content\/(?:mu-)?plugins\/\*/i',
 				'/\b(?:update_option|file_put_contents)\s*\(/i',
-			)
+			), $code
 		);
 
 		self::add_combination(
@@ -126,7 +128,7 @@ final class WPGUARD_Behavioural_Heuristics {
 				'/\badd_filter\s*\(\s*[\'\"](?:all_plugins|pre_current_active_plugins)[\'\"]/i',
 				'/\b(?:wp_create_user|wp_insert_user|wp_update_user|set_role)\s*\(/i',
 				'/[\'\"]administrator[\'\"]/i',
-			)
+			), $code
 		);
 
 		self::add_direct(
@@ -135,17 +137,8 @@ final class WPGUARD_Behavioural_Heuristics {
 			'/\b(?:include|require)(?:_once)?\s*(?:\(\s*)?(?:(?:__DIR__|dirname\s*\(\s*__FILE__\s*\))\s*\.\s*)?[\'\"]\/?wp-[a-f0-9]{5,16}\.php[\'\"]/i'
 		);
 
-		// Inline JavaScript is non-PHP text; inspect script blocks separately.
-		$inline_js = self::inline_script_view( $content );
-		self::add_combination(
-			$inline_js, $rules, $first_offset, 'security_ui_concealment',
-			__( 'Admin JavaScript conceals Wordfence scan exclusions from the settings form.', 'hard-guard-security' ), 95, 5500,
-			array(
-				'/\bwordfence\b/i',
-				'/\bscan_exclude\b/i',
-				'/(?:style\.display\s*=|\.hide\s*\(|display\s*:\s*none\b)/i',
-			)
-		);
+		self::analyse_php_flows( $code, $rules, $first_offset );
+
 
 		return array( 'rules' => $rules, 'offset' => $first_offset );
 	}
@@ -175,39 +168,47 @@ final class WPGUARD_Behavioural_Heuristics {
 
 
 	/**
-	 * Examine executable inline scripts but not PHP string literals, comments,
-	 * or rendered HTML outside script tags. Preserve offsets into original file.
-	 */
-	private static function inline_script_view( string $content ): string {
-		$view = '';
-		foreach ( token_get_all( $content ) as $token ) {
-			$text = is_array( $token ) ? $token[1] : $token;
-			if ( is_array( $token ) && T_INLINE_HTML === $token[0] && preg_match( '/<script\b/i', $text ) ) {
-				$view .= $text;
-			} else {
-				$view .= preg_replace( '/[^\r\n]/', ' ', $text );
-			}
-		}
-		return $view;
-	}
-
-	/**
 	 * Require multiple suspicious constructs within a bounded source window.
 	 * @param array<int,array<string,mixed>> $rules
 	 * @param array<int,string> $patterns
 	 */
-	private static function add_combination( string $source, array &$rules, ?int &$first_offset, string $code, string $label, int $score, int $max_span, array $patterns ): void {
+	private static function add_combination( string $source, array &$rules, ?int &$first_offset, string $code, string $label, int $score, int $max_span, array $patterns, ?string $executable = null ): void {
 		$positions = array();
 		foreach ( $patterns as $pattern ) {
-			if ( 1 !== preg_match( $pattern, $source, $match, PREG_OFFSET_CAPTURE ) ) {
+			$hits = array();
+			$cursor = 0;
+			// Bound work per rule; consider later occurrences rather than only the first.
+			for ( $i = 0; $i < 256 && preg_match( $pattern, $source, $match, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+				$offset = (int) $match[0][1];
+				$text = (string) $match[0][0];
+				$cursor = $offset + max( 1, strlen( $text ) );
+				// Calls, variable references and include keywords must begin in real code.
+				if ( null !== $executable && preg_match( '/^(?:[a-z_][a-z0-9_]*\s*\(|\$|(?:include|require)(?:_once)?\b)/i', $text ) && ' ' === ( $executable[ $offset ] ?? ' ' ) ) {
+					continue;
+				}
+				$hits[] = $offset;
+			}
+			if ( empty( $hits ) ) { return; }
+			$positions[] = $hits;
+		}
+		$events = array();
+		foreach ( $positions as $group => $hits ) {
+			foreach ( $hits as $hit ) { $events[] = array( $hit, $group ); }
+		}
+		usort( $events, static function ( $a, $b ) { return $a[0] <=> $b[0]; } );
+		$counts = array();
+		$left = 0;
+		foreach ( $events as $right => $event ) {
+			$counts[ $event[1] ] = ( $counts[ $event[1] ] ?? 0 ) + 1;
+			while ( $event[0] - $events[ $left ][0] > $max_span ) {
+				$group = $events[ $left++ ][1];
+				if ( 0 === --$counts[ $group ] ) { unset( $counts[ $group ] ); }
+			}
+			if ( count( $counts ) === count( $patterns ) ) {
+				self::append_rule( $rules, $first_offset, $code, $label, $score, $events[ $left ][0] );
 				return;
 			}
-			$positions[] = (int) $match[0][1];
 		}
-		if ( max( $positions ) - min( $positions ) > $max_span ) {
-			return;
-		}
-		self::append_rule( $rules, $first_offset, $code, $label, $score, min( $positions ) );
 	}
 
 	/** @param array<int,array<string,mixed>> $rules */
@@ -227,19 +228,153 @@ final class WPGUARD_Behavioural_Heuristics {
 
 	/** Check whether the matched function keyword is an actual PHP token. */
 	private static function is_executable_code_offset( string $source, int $offset ): bool {
-		$position = 0;
+		$view = self::php_executable_view( $source );
+		return isset( $view[ $offset ] ) && ' ' !== $view[ $offset ];
+	}
+
+	/** Mask non-executable tokens and preserve exact byte offsets. No source is evaluated. */
+	public static function php_executable_view( string $source ): string {
+		$out = '';
+		$quoted = false;
 		foreach ( token_get_all( $source ) as $token ) {
 			$text = is_array( $token ) ? $token[1] : $token;
-			$end = $position + strlen( $text );
-			if ( $offset >= $position && $offset < $end ) {
-				if ( ! is_array( $token ) ) {
-					return true;
-				}
-				return ! in_array( $token[0], array( T_CONSTANT_ENCAPSED_STRING, T_COMMENT, T_DOC_COMMENT, T_INLINE_HTML ), true );
+			$type = is_array( $token ) ? $token[0] : null;
+			if ( T_START_HEREDOC === $type || ( null === $type && in_array( $text, array( '"', '`' ), true ) && false === $quoted ) ) {
+				$quoted = T_START_HEREDOC === $type ? 'heredoc' : $text;
+				$out .= self::blank( $text );
+				continue;
 			}
-			$position = $end;
+			if ( false !== $quoted ) {
+				if ( ( 'heredoc' === $quoted && T_END_HEREDOC === $type ) || ( null === $type && $text === $quoted ) ) { $quoted = false; }
+				$out .= self::blank( $text );
+				continue;
+			}
+			$out .= in_array( $type, array( T_COMMENT, T_DOC_COMMENT, T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE, T_INLINE_HTML ), true ) ? self::blank( $text ) : $text;
 		}
-		return false;
+		return $out;
+	}
+
+	private static function blank( string $text ): string {
+		return (string) preg_replace( '/[^\r\n]/', ' ', $text );
+	}
+
+	/** Limited, local data-flow approximation: simple assignments followed by dangerous sinks. */
+	private static function analyse_php_flows( string $source, array &$rules, ?int &$offset ): void {
+		$cursor = 0;
+		for ( $i = 0; $i < 256 && preg_match( '~(\$[a-z_][a-z0-9_]*)\s*=\s*\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b[^;]{0,400};~i', $source, $assignment, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+			$start = (int) $assignment[0][1];
+			$cursor = $start + strlen( $assignment[0][0] );
+			$variable = preg_quote( $assignment[1][0], '~' );
+			$window = substr( $source, $cursor, 1000 );
+			// Stop at reassignment or a scope boundary. This is not interprocedural taint analysis.
+			if ( preg_match( '~' . $variable . '\s*(?:[.+=-]?=)(?!=)|\bfunction\b|[{}]~i', $window, $boundary, PREG_OFFSET_CAPTURE ) ) {
+				$window = substr( $window, 0, (int) $boundary[0][1] );
+			}
+			if ( preg_match( '~\b(?i:eval|system|shell_exec|passthru|exec|popen|proc_open)\s*\(\s*@?\s*' . $variable . '(?![a-zA-Z0-9_])~', $window ) ) {
+				self::append_rule( $rules, $offset, 'php_request_alias_execution', __( 'A request-derived variable appears to reach a dangerous execution function.', 'hard-guard-security' ), 100, $start );
+				break;
+			}
+			if ( preg_match( '~\b(?i:include|include_once|require|require_once)\b\s*(?:\(\s*)?' . $variable . '(?![a-zA-Z0-9_])~', $window ) ) {
+				self::append_rule( $rules, $offset, 'php_request_alias_include', __( 'A request-derived variable appears to reach an include or require expression.', 'hard-guard-security' ), 100, $start );
+				break;
+			}
+		}
+		self::add_combination( $source, $rules, $offset, 'php_webshell_capability_cluster', __( 'Request handling, operating-system command execution and filesystem operations occur together. Review this code.', 'hard-guard-security' ), 70, 3500, array(
+			'~\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b~i',
+			'~\b(?:shell_exec|passthru|system|proc_open|popen)\s*\(~i',
+			'~\b(?:file_put_contents|move_uploaded_file|chmod|unlink)\s*\(~i',
+		) );
+	}
+
+	/** Scan standalone JS and actual inline script bodies. Bounded static analysis, not a JS runtime. */
+	public static function analyse_javascript( string $content, bool $standalone ): array {
+		$rules = array();
+		$offset = null;
+		if ( $standalone ) {
+			self::javascript_rules( $content, $rules, $offset, 0 );
+		} else {
+			// Preserve positions, exclude PHP and HTML comments, then inspect script bodies only.
+			$html = '';
+			foreach ( token_get_all( $content ) as $token ) {
+				$text = is_array( $token ) ? $token[1] : $token;
+				$html .= is_array( $token ) && T_INLINE_HTML === $token[0] ? $text : self::blank( $text );
+			}
+			$html = (string) preg_replace_callback( '~<!--.*?(?:-->|$)~s', static function ( $m ) { return self::blank( $m[0] ); }, $html );
+			if ( preg_match_all( '~<script\b([^>]*)>(.*?)</script\s*>~is', $html, $blocks, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
+				foreach ( array_slice( $blocks, 0, 128 ) as $block ) {
+					if ( preg_match( '~\btype\s*=\s*["\']?(?:application/(?:ld\+json|json)|text/(?:plain|template))~i', $block[1][0] ) ) { continue; }
+					self::javascript_rules( $block[2][0], $rules, $offset, (int) $block[2][1] );
+				}
+			}
+		}
+		return array( 'rules' => $rules, 'offset' => $offset );
+	}
+
+	private static function javascript_rules( string $source, array &$rules, ?int &$offset, int $base ): void {
+		if ( ! preg_match( '~\b(?:eval|Function|location|sendBeacon|fetch|wordfence)\b~i', $source ) ) { return; }
+		// Lightweight lexer: remove comments and quoted literals while preserving byte offsets.
+		// Template interpolation and regex literals are not fully parsed by this conservative lexer.
+		$view = '';
+		$length = strlen( $source );
+		$cursor = 0;
+		while ( $cursor < $length ) {
+			$start = $cursor;
+			$c = $source[ $cursor++ ];
+			$next = $source[ $cursor ] ?? '';
+			if ( '/' === $c && '/' === $next ) {
+				$cursor += strcspn( $source, "\r\n", $cursor );
+			} elseif ( '/' === $c && '*' === $next ) {
+				$end = strpos( $source, '*/', $cursor + 1 );
+				$cursor = false === $end ? $length : $end + 2;
+			} elseif ( in_array( $c, array( "'", '"', '`' ), true ) ) {
+				while ( $cursor < $length ) {
+					$x = $source[ $cursor++ ];
+					if ( '\\' === $x && $cursor < $length ) { ++$cursor; continue; }
+					if ( $x === $c ) { break; }
+				}
+			} else {
+				$cursor += strcspn( $source, "/\"'`", $cursor );
+				$view .= substr( $source, $start, $cursor - $start );
+				continue;
+			}
+			$view .= self::blank( substr( $source, $start, $cursor - $start ) );
+		}
+		$local = array();
+		$first = null;
+		if ( preg_match( '~\b(?:eval|Function)\s*\(\s*(?:atob|unescape|String\s*\.\s*fromCharCode)\s*\(~i', $view, $hit, PREG_OFFSET_CAPTURE ) ) {
+			self::append_rule( $local, $first, 'js_decoded_execution', __( 'JavaScript passes decoded data directly into dynamic code execution.', 'hard-guard-security' ), 95, (int) $hit[0][1] );
+		}
+		$cursor = 0;
+		for ( $i = 0; $i < 128 && preg_match( '~\b(?:const|let|var)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*(?:atob|unescape|String\s*\.\s*fromCharCode)\s*\([^;]{0,800};~', $view, $assignment, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+			$start = (int) $assignment[0][1];
+			$cursor = $start + strlen( $assignment[0][0] );
+			$variable = preg_quote( $assignment[1][0], '~' );
+			$window = substr( $view, $cursor, 1000 );
+			if ( preg_match( '~(?<![a-zA-Z0-9_$])' . $variable . '\s*(?:[.+=-]?=)(?!=)|\bfunction\b|[{}]~', $window, $boundary, PREG_OFFSET_CAPTURE ) ) {
+				$window = substr( $window, 0, (int) $boundary[0][1] );
+			}
+			if ( preg_match( '~\b(?:eval|Function)\s*\(\s*' . $variable . '(?![a-zA-Z0-9_$])~', $window ) ) {
+				self::append_rule( $local, $first, 'js_decoded_alias_execution', __( 'A decoded JavaScript variable appears to reach dynamic code execution.', 'hard-guard-security' ), 95, $start );
+				break;
+			}
+		}
+		self::add_combination( $view, $local, $first, 'js_obfuscated_execution', __( 'JavaScript combines several decoding techniques with dynamic code execution.', 'hard-guard-security' ), 75, 1800, array(
+			'~\b(?:eval|new\s+Function)\s*\(~', '~\batob\s*\(~', '~\bString\s*\.\s*fromCharCode\s*\(~',
+		) );
+		self::add_combination( $view, $local, $first, 'js_obfuscated_redirect', __( 'JavaScript combines decoding with a browser navigation operation. Review the destination.', 'hard-guard-security' ), 60, 900, array(
+			'~\b(?:atob|unescape)\s*\(~', '~\b(?:window\s*\.\s*)?location\s*\.\s*(?:replace|assign)\s*\(~',
+		) );
+		self::add_combination( $view, $local, $first, 'js_form_collection_transport', __( 'JavaScript combines form data collection, event handling, decoding and outbound requests. Review the destination and purpose.', 'hard-guard-security' ), 45, 1200, array(
+			'~\b(?:new\s+FormData|serializeArray)\s*\(~', '~\b(?:addEventListener|onsubmit)\b~', '~\b(?:sendBeacon|fetch)\s*\(~', '~\b(?:atob|unescape|String\s*\.\s*fromCharCode)\s*\(~',
+		) );
+		if ( preg_match( '/\bwordfence\b/i', $source ) && preg_match( '/\bscan_exclude\b/i', $source ) && preg_match( '/(?:style\.display\s*=|\.hide\s*\()/i', $view, $hit, PREG_OFFSET_CAPTURE ) ) {
+			self::append_rule( $local, $first, 'security_ui_concealment', __( 'Admin JavaScript conceals Wordfence scan exclusions from the settings form.', 'hard-guard-security' ), 75, (int) $hit[0][1] );
+		}
+		if ( $base > 0 && strlen( $view ) <= 131072 && preg_match( '/\[(?:\s*\d{1,3}\s*,){64,}\s*\d{1,3}\s*\]/', $view, $hit, PREG_OFFSET_CAPTURE ) && preg_match( '/\bString\s*\.\s*fromCharCode\s*\([^)]{0,250}\^/i', $view ) && preg_match( '/\batob\s*\(/i', $view ) && preg_match( '/\bnew\s+Function\s*\(/i', $view ) ) {
+			self::append_rule( $local, $first, 'obfuscated_inline_js_loader', __( 'Inline JavaScript decodes a large numeric payload using XOR and Base64, then executes it with new Function().', 'hard-guard-security' ), 100, (int) $hit[0][1] );
+		}
+		foreach ( $local as $rule ) { $rules[] = $rule; }
+		if ( null !== $first ) { $offset = null === $offset ? $base + $first : min( $offset, $base + $first ); }
 	}
 
 	/** @param array<int,array<string,mixed>> $rules */

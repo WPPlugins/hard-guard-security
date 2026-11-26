@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.14.5
+Stable tag: 1.18.14.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -206,6 +206,21 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.14.7 =
+* Behavioural Heuristics Engine 2.0: offset-preserving PHP token analysis, bounded multi-match correlation and limited request-to-execution data-flow checks.
+* Adds static JavaScript heuristics for decoded execution, obfuscated navigation and form collection/transport in scripts and inline script blocks.
+* Reduces false positives from quoted PHP examples and ordinary shared-memory usage; avoids Critical scores from weak indicators alone.
+* Extends Full Scan discovery to JavaScript, HTML, additional PHP extensions and selected extensionless/backup/data files within existing limits. No archive extraction or execution of scanned content.
+* Local-only scanning; no external malware feed, new schema or PHP version requirement. Local build, not upstream release.
+
+= 1.18.14.6 =
+* Removes the obsolete SSL setting for sending X-XSS-Protection: 0, including PHP header emission and generated Apache/Nginx examples.
+* Retires the stored option on upgrade and excludes it from settings reads and writes. Security Headers Scan continues to accept absent/zero values and warn about non-zero or conflicting values.
+* Does not modify manually configured server or CDN headers. No database schema changes. Local build, not upstream release.
+
+= 1.18.14.5 =
+* Adds an opt-in email alert for administrator assignments made directly in the database, checked by WP-Cron. Local build, not upstream release.
+
 = 1.18.14.4 =
 * New Settings email alert for administrator account creation or granting administrator privileges to existing users.
 * Uses the existing recipients and mail transport, and works even when Audit Log is disabled. De-duplicates creation/role-grant callbacks in one request.

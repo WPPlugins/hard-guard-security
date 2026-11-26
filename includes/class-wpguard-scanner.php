@@ -989,7 +989,9 @@ final class WPGUARD_Scanner {
 		$rules = array();
 		$first_offset = null;
 		$relative_lower = strtolower( $relative_path );
-		$is_php_code = self::is_code_extension( $relative_lower );
+		$extension = strtolower( pathinfo( $relative_lower, PATHINFO_EXTENSION ) );
+		$is_php_code = self::is_code_extension( $relative_lower ) || ( in_array( $extension, array( '', 'bak', 'tmp', 'dat', 'old', 'html', 'htm', 'svg' ), true ) && preg_match( '/<\?php(?:\s|$)|<\?=/i', $content ) );
+		$js_standalone = in_array( $extension, array( 'js', 'mjs', 'cjs' ), true );
 		$signature_content = $is_php_code ? self::php_without_comments( $content ) : $content;
 
 		// Additional WordPress-specific, read-only persistence heuristics.
@@ -1008,15 +1010,20 @@ final class WPGUARD_Scanner {
 		 * preserving byte offsets and line breaks, so a word or code example in a
 		 * comment cannot become a High/Critical malware finding.
 		 */
-		self::analyse_sc_persistence_content( $signature_content, $relative_lower, $rules, $first_offset );
+		if ( $is_php_code || in_array( strtolower( basename( $relative_lower ) ), array( '.htaccess', '.user.ini', 'php.ini' ), true ) ) {
+			self::analyse_sc_persistence_content( $signature_content, $relative_lower, $rules, $first_offset );
+		}
+		if ( $js_standalone || $is_php_code || in_array( $extension, array( 'html', 'htm', 'svg' ), true ) ) {
+			$javascript = WPGUARD_Behavioural_Heuristics::analyse_javascript( $content, $js_standalone );
+			$rules = array_merge( $rules, $javascript['rules'] );
+			if ( null !== $javascript['offset'] ) { $first_offset = self::earlier_offset( $first_offset, $javascript['offset'] ); }
+		}
 
 		/*
-		 * Detect concealed WordPress plugins and layered JavaScript loaders.
-		 * The JavaScript rule inspects actual inline HTML/script tokens, not PHP
-		 * strings, PHP comments, README files or source-code examples.
+		 * Detect concealed WordPress plugins. JavaScript is analysed separately above.
 		 */
 		if ( $is_php_code ) {
-			self::analyse_hidden_plugin_and_js_loader( $signature_content, $content, $rules, $first_offset );
+			self::analyse_hidden_plugin( $signature_content, $content, $rules, $first_offset );
 		}
 
 		/*
@@ -1069,9 +1076,7 @@ final class WPGUARD_Scanner {
 				if ( preg_match( $rule['pattern'], $code_view, $match, PREG_OFFSET_CAPTURE ) ) {
 					$rules[] = array( 'code' => $rule['code'], 'label' => $rule['label'], 'score' => $rule['score'] );
 					if ( null === $first_offset ) {
-						$needle = is_array( $match[0] ) ? (string) $match[0][0] : '';
-						$raw_offset = '' !== $needle ? stripos( $content, $needle ) : false;
-						$first_offset = false === $raw_offset ? 0 : $raw_offset;
+						$first_offset = (int) $match[0][1];
 					}
 				}
 			}
@@ -1093,7 +1098,7 @@ final class WPGUARD_Scanner {
 		 * A PHP marker hidden in a static/media file is a strong signal. Limit
 		 * this to extensions where PHP examples are not normal content.
 		 */
-		if ( ! $is_php_code && self::hidden_php_target( $relative_lower ) && preg_match( '/<\?(?!xml\b)/i', $content, $hidden, PREG_OFFSET_CAPTURE ) ) {
+		if ( ! self::is_code_extension( $relative_lower ) && self::hidden_php_target( $relative_lower ) && preg_match( '/<\?php(?:\s|$)|<\?=|<\?(?=\s+(?:\$|echo\b|eval\b|include\b|require\b))/i', $content, $hidden, PREG_OFFSET_CAPTURE ) ) {
 			$rules[] = array( 'code' => 'php_hidden_in_static_file', 'label' => __( 'PHP code marker found inside a static or media file.', 'hard-guard-security' ), 'score' => 95 );
 			if ( null === $first_offset ) {
 				$first_offset = (int) $hidden[0][1];
@@ -1142,7 +1147,7 @@ final class WPGUARD_Scanner {
 			);
 		}
 
-		if ( preg_match( '#^wp-content/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower ) ) {
+		if ( preg_match( '#^wp-content/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$#i', $relative_lower ) ) {
 			$rules[] = array(
 				'code'  => 'hidden_php_wp_content_root',
 				'label' => __( 'Hidden dot-prefixed PHP file found directly in wp-content; this location is used by the SC first-stage loader.', 'hard-guard-security' ),
@@ -1156,9 +1161,9 @@ final class WPGUARD_Scanner {
 		 * there. Keep those paths content-scanned while suppressing the location-only
 		 * warning. Unknown root-level PHP is review-worthy even when empty.
 		 */
-		if ( preg_match( '#^wp-content/[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower )
+		if ( preg_match( '#^wp-content/[^/]+\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$#i', $relative_lower )
 			&& ! self::is_expected_wp_content_root_php( $relative_lower )
-			&& ! preg_match( '#^wp-content/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower )
+			&& ! preg_match( '#^wp-content/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$#i', $relative_lower )
 			&& 'wp-content/c1b12371.php' !== $relative_lower ) {
 			$rules[] = array(
 				'code'  => 'unexpected_php_wp_content_root',
@@ -1167,7 +1172,7 @@ final class WPGUARD_Scanner {
 			);
 		}
 
-		if ( preg_match( '#^wp-content/mu-plugins/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower ) ) {
+		if ( preg_match( '#^wp-content/mu-plugins/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$#i', $relative_lower ) ) {
 			$rules[] = array(
 				'code'  => 'hidden_php_mu_plugins',
 				'label' => __( 'Hidden dot-prefixed PHP-like file found in mu-plugins. Normal must-use plugins are PHP files, but hidden executable files there are unusual and should be reviewed.', 'hard-guard-security' ),
@@ -1175,7 +1180,7 @@ final class WPGUARD_Scanner {
 			);
 		}
 
-		if ( preg_match( '#^wp-content/\.[^/]+/.+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative_lower ) ) {
+		if ( preg_match( '#^wp-content/\.[^/]+/.+\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$#i', $relative_lower ) ) {
 			$rules[] = array(
 				'code'  => 'php_in_hidden_wp_content_directory',
 				'label' => __( 'Executable PHP-like file found inside a hidden dot-prefixed directory under wp-content.', 'hard-guard-security' ),
@@ -1266,7 +1271,10 @@ final class WPGUARD_Scanner {
 	 */
 	private static function analyse_sc_persistence_content( string $content, string $relative_lower, array &$rules, ?int &$first_offset ): void {
 		$sc_marker = 'SC_' . 'AUTO_PREPEND';
-		if ( false !== stripos( $content, $sc_marker ) ) {
+		$basename = strtolower( basename( $relative_lower ) );
+		$is_config = in_array( $basename, array( '.user.ini', 'php.ini', '.htaccess' ), true );
+		$code_view = $is_config ? $content : self::php_code_view( $content );
+		if ( false !== stripos( $content, $sc_marker ) && ( $is_config || false !== stripos( $code_view, $sc_marker ) || preg_match( '/\b(?:define|defined)\s*\(\s*[\x27\x22]' . preg_quote( $sc_marker, '/' ) . '[\x27\x22]/i', $content ) ) ) {
 			$rules[] = array(
 				'code'  => 'sc_autoprepend_marker',
 				'label' => __( 'File contains the SC auto-prepend guard marker associated with the SC persistence loader.', 'hard-guard-security' ),
@@ -1275,7 +1283,7 @@ final class WPGUARD_Scanner {
 			$first_offset = self::earlier_offset( $first_offset, (int) stripos( $content, $sc_marker ) );
 		}
 
-		if ( preg_match( '/(?:BEGIN|END)[^\r\n]{0,60}\bSC_[A-Z0-9_]{2,}/i', $content, $marker, PREG_OFFSET_CAPTURE ) ) {
+		if ( $is_config && preg_match( '/(?:BEGIN|END)[^\r\n]{0,60}\bSC_[A-Z0-9_]{2,}/i', $content, $marker, PREG_OFFSET_CAPTURE ) ) {
 			$rules[] = array(
 				'code'  => 'sc_bounded_marker',
 				'label' => __( 'File contains an SC_-style begin/end marker associated with the published self-healing backdoor.', 'hard-guard-security' ),
@@ -1284,8 +1292,7 @@ final class WPGUARD_Scanner {
 			$first_offset = self::earlier_offset( $first_offset, (int) $marker[0][1] );
 		}
 
-		$basename = strtolower( basename( $relative_lower ) );
-		if ( in_array( $basename, array( '.user.ini', 'php.ini', '.htaccess' ), true ) ) {
+		if ( $is_config ) {
 			if ( preg_match( '~^\s*(?:php_value\s+)?auto_prepend_file\s*(?:=|\s)\s*["\']?[^"\'\r\n]*[\\\\/]\.[^\\\\/\r\n]+\.php\b~im', $content, $prepend, PREG_OFFSET_CAPTURE ) ) {
 				$rules[] = array(
 					'code'  => 'sc_hidden_auto_prepend',
@@ -1323,8 +1330,8 @@ final class WPGUARD_Scanner {
 			}
 		}
 		if ( $is_rebuild_location
-			&& preg_match( '/\b(?:base64_decode|gzdecode|gzinflate|gzuncompress)\s*\(/i', $content, $decode_match, PREG_OFFSET_CAPTURE )
-			&& preg_match( '/\b(?:file_put_contents|fopen|rename|copy)\s*\(/i', $content )
+			&& preg_match( '/\b(?:base64_decode|gzdecode|gzinflate|gzuncompress)\s*\(/i', $code_view, $decode_match, PREG_OFFSET_CAPTURE )
+			&& preg_match( '/\b(?:file_put_contents|fopen|rename|copy)\s*\(/i', $code_view )
 			&& preg_match( '~(?:mu-plugins|plugins[\\\\/]|WPMU_PLUGIN_DIR|WP_PLUGIN_DIR)~i', $content ) ) {
 			$rules[] = array(
 				'code'  => 'sc_dropin_theme_rebuilder',
@@ -1344,12 +1351,14 @@ final class WPGUARD_Scanner {
 			$first_offset = self::earlier_offset( $first_offset, (int) $shim_match[0][1] );
 		}
 
-		if ( preg_match( '/\b(?:shm_attach|shm_put_var|shmop_open|shmop_write)\s*\(/i', $content, $shm_match, PREG_OFFSET_CAPTURE ) ) {
-			$score = preg_match( '/(?:<\?php|base64_decode|gzdecode|gzinflate|file_put_contents|mu-plugins)/i', $content ) ? 100 : 80;
+		$executable = $code_view;
+		if ( preg_match( '/\b(?:shm_attach|shm_put_var|shmop_open|shmop_write)\s*\(/i', $executable, $shm_match, PREG_OFFSET_CAPTURE )
+			&& preg_match( '/\b(?:eval|assert|file_put_contents)\s*\(/i', $executable )
+			&& preg_match( '/\b(?:base64_decode|gzdecode|gzinflate|shm_get_var|shmop_read)\s*\(/i', $executable ) ) {
 			$rules[] = array(
 				'code'  => 'system_v_shared_memory_php',
 				'label' => __( 'PHP code uses System V/shared-memory APIs in a pattern that can support in-memory malware persistence.', 'hard-guard-security' ),
-				'score' => $score,
+				'score' => 80,
 			);
 			$first_offset = self::earlier_offset( $first_offset, (int) $shm_match[0][1] );
 		}
@@ -1422,13 +1431,11 @@ final class WPGUARD_Scanner {
 	 */
 
 	/**
-	 * Detect a plugin hiding its own entry in wp-admin and an obfuscated
-	 * JavaScript loader embedded in a PHP template/plugin. Neither rule
-	 * relies on attacker-controlled variable names or the plugin filename.
+	 * Detect a plugin hiding its own entry in wp-admin.
 	 *
 	 * @param array<int,array<string,mixed>> $rules
 	 */
-	private static function analyse_hidden_plugin_and_js_loader( string $signature_content, string $content, array &$rules, ?int &$first_offset ): void {
+	private static function analyse_hidden_plugin( string $signature_content, string $content, array &$rules, ?int &$first_offset ): void {
 		/*
 		 * Hiding the current plugin from all_plugins() is not necessarily a
 		 * compromise by itself. Keep this indicator at Suspicious severity.
@@ -1439,7 +1446,7 @@ final class WPGUARD_Scanner {
 			$signature_content,
 			$hide_match,
 			PREG_OFFSET_CAPTURE
-		) ) {
+		) && ' ' !== ( self::php_code_view( $content )[ (int) $hide_match[0][1] ] ?? ' ' ) ) {
 			$rules[] = array(
 				'code'  => 'hidden_plugin_self_removal',
 				'label' => __( 'A plugin hides its own entry from the WordPress installed plugins list.', 'hard-guard-security' ),
@@ -1448,48 +1455,7 @@ final class WPGUARD_Scanner {
 			$first_offset = self::earlier_offset( $first_offset, (int) $hide_match[0][1] );
 		}
 
-		/*
-		 * PHP code can contain inert snippets of JavaScript in comments or
-		 * strings. Only inspect T_INLINE_HTML tokens that are actually emitted
-		 * by PHP, and require multiple independent obfuscation indicators.
-		 */
-		if ( ! function_exists( 'token_get_all' ) ) {
-			return;
-		}
 
-		$offset = 0;
-		try {
-			foreach ( token_get_all( $content ) as $token ) {
-				$text = is_array( $token ) ? (string) $token[1] : (string) $token;
-				$type = is_array( $token ) ? (int) $token[0] : null;
-				if ( T_INLINE_HTML === $type && preg_match_all( '~<script\b[^>]*>.*?</script\s*>~is', $text, $blocks, PREG_OFFSET_CAPTURE ) ) {
-					foreach ( $blocks[0] as $block ) {
-						$script = (string) $block[0];
-						if ( strlen( $script ) > 131072 ) {
-							continue;
-						}
-						if (
-							preg_match( '/\[(?:\s*\d{1,3}\s*,){64,}\s*\d{1,3}\s*\]/', $script )
-							&& preg_match( '/\bString\s*\.\s*fromCharCode\s*\(/i', $script )
-							&& preg_match( '/\batob\s*\(/i', $script )
-							&& preg_match( '/\bnew\s+Function\s*\(/i', $script )
-							&& preg_match( '/\bString\s*\.\s*fromCharCode\s*\([^)]{0,250}\^/i', $script )
-						) {
-							$rules[] = array(
-								'code'  => 'obfuscated_inline_js_loader',
-								'label' => __( 'Inline JavaScript decodes a large numeric payload using XOR and Base64, then executes it with new Function().', 'hard-guard-security' ),
-								'score' => 100,
-							);
-							$first_offset = self::earlier_offset( $first_offset, $offset + (int) $block[1] );
-							break;
-						}
-					}
-				}
-				$offset += strlen( $text );
-			}
-		} catch ( Throwable $exception ) {
-			return;
-		}
 	}
 
 	private static function php_without_comments( string $content ): string {
@@ -1573,28 +1539,7 @@ final class WPGUARD_Scanner {
 	}
 
 	private static function php_code_view( string $content ): string {
-		if ( ! function_exists( 'token_get_all' ) ) {
-			return $content;
-		}
-		$out = '';
-		try {
-			$tokens = token_get_all( $content );
-			foreach ( $tokens as $token ) {
-				if ( is_string( $token ) ) {
-					$out .= $token;
-					continue;
-				}
-				$type = (int) $token[0];
-				if ( in_array( $type, array( T_COMMENT, T_DOC_COMMENT, T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE, T_INLINE_HTML ), true ) ) {
-					$out .= ' ';
-				} else {
-					$out .= (string) $token[1];
-				}
-			}
-		} catch ( Throwable $exception ) {
-			return $content;
-		}
-		return $out;
+		return WPGUARD_Behavioural_Heuristics::php_executable_view( $content );
 	}
 
 	/** @param array<int,array<string,mixed>> $rules */
@@ -1616,11 +1561,13 @@ final class WPGUARD_Scanner {
 			'random_hex_restore_zip',
 		);
 		$has_non_location_rule = false;
+		$strong_content_rule = false;
 		foreach ( $rules as $rule ) {
 			$scores[] = max( 0, (int) ( $rule['score'] ?? 0 ) );
 			$code = sanitize_key( (string) ( $rule['code'] ?? '' ) );
 			if ( '' !== $code && ! in_array( $code, $location_only_codes, true ) ) {
 				$has_non_location_rule = true;
+				if ( (int) ( $rule['score'] ?? 0 ) >= 90 ) { $strong_content_rule = true; }
 			}
 		}
 		rsort( $scores, SORT_NUMERIC );
@@ -1639,7 +1586,7 @@ final class WPGUARD_Scanner {
 		 * double_extension, yet there may be no malicious behaviour in its body.
 		 * A content or server-configuration rule can still elevate it to Critical.
 		 */
-		if ( ! $has_non_location_rule ) {
+		if ( ! $has_non_location_rule || ! $strong_content_rule ) {
 			$score = min( 99, $score );
 		}
 
@@ -1676,6 +1623,22 @@ final class WPGUARD_Scanner {
 	 */
 	public static function finding_rule_label( string $code, string $stored_label = '' ): string {
 		switch ( sanitize_key( $code ) ) {
+			case 'php_request_alias_include':
+				return __( 'A request-derived variable appears to reach an include or require expression.', 'hard-guard-security' );
+			case 'js_decoded_alias_execution':
+				return __( 'A decoded JavaScript variable appears to reach dynamic code execution.', 'hard-guard-security' );
+			case 'php_request_alias_execution':
+				return __( 'A request-derived variable appears to reach a dangerous execution function.', 'hard-guard-security' );
+			case 'php_webshell_capability_cluster':
+				return __( 'Request handling, operating-system command execution and filesystem operations occur together. Review this code.', 'hard-guard-security' );
+			case 'js_decoded_execution':
+				return __( 'JavaScript passes decoded data directly into dynamic code execution.', 'hard-guard-security' );
+			case 'js_obfuscated_execution':
+				return __( 'JavaScript combines several decoding techniques with dynamic code execution.', 'hard-guard-security' );
+			case 'js_obfuscated_redirect':
+				return __( 'JavaScript combines decoding with a browser navigation operation. Review the destination.', 'hard-guard-security' );
+			case 'js_form_collection_transport':
+				return __( 'JavaScript combines form data collection, event handling, decoding and outbound requests. Review the destination and purpose.', 'hard-guard-security' );
 			case 'hidden_admin_persistence':
 				return __( 'Creates privileged WordPress users while hiding accounts from user lists.', 'hard-guard-security' );
 			case 'admin_account_resurrection':
@@ -1815,6 +1778,14 @@ final class WPGUARD_Scanner {
 	/** @return array<int,string> */
 	private static function finding_rule_codes(): array {
 		return array(
+			'php_request_alias_include',
+			'js_decoded_alias_execution',
+			'php_request_alias_execution',
+			'php_webshell_capability_cluster',
+			'js_decoded_execution',
+			'js_obfuscated_execution',
+			'js_obfuscated_redirect',
+			'js_form_collection_transport',
 			'unexpected_executable_core_file',
 			'php_in_uploads',
 			'double_extension',
@@ -1860,6 +1831,14 @@ final class WPGUARD_Scanner {
 	/** @return array<int,string> */
 	private static function finding_rule_source_texts(): array {
 		return array(
+			'A request-derived variable appears to reach an include or require expression.',
+			'A decoded JavaScript variable appears to reach dynamic code execution.',
+			'A request-derived variable appears to reach a dangerous execution function.',
+			'Request handling, operating-system command execution and filesystem operations occur together. Review this code.',
+			'JavaScript passes decoded data directly into dynamic code execution.',
+			'JavaScript combines several decoding techniques with dynamic code execution.',
+			'JavaScript combines decoding with a browser navigation operation. Review the destination.',
+			'JavaScript combines form data collection, event handling, decoding and outbound requests. Review the destination and purpose.',
 			'Unexpected executable file in a WordPress core directory.',
 			'Executable PHP-like file in the uploads directory.',
 			'File uses a media/document extension followed by an executable PHP extension.',
@@ -2251,7 +2230,7 @@ final class WPGUARD_Scanner {
 			return true;
 		}
 		if ( 'full' === $type ) {
-			return self::is_code_extension( $relative ) || self::hidden_php_target( $relative ) || self::is_double_extension( $relative );
+			return self::is_executable_path( $relative ) || self::is_double_extension( $relative ) || ( $size <= $max_bytes && self::content_scannable( $relative, $size ) && ( self::hidden_php_target( $relative ) || in_array( strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) ), array( '', 'js', 'mjs', 'cjs', 'html', 'htm', 'bak', 'tmp', 'dat', 'old' ), true ) ) );
 		}
 		if ( self::is_upload_path( $relative ) ) {
 			return self::is_executable_path( $relative ) || self::is_double_extension( $relative ) || ( $size <= min( $max_bytes, 512 * 1024 ) && self::hidden_php_target( $relative ) );
@@ -2274,13 +2253,13 @@ final class WPGUARD_Scanner {
 		if ( in_array( $relative, array( 'wp-content/c1b12371.php', 'wp-content/db.php', 'wp-content/advanced-cache.php', 'wp-content/mu-plugins/hyper-engine-kit.php', 'wp-content/plugins/hyper-engine-kit/hyper-engine-kit.php' ), true ) ) {
 			return true;
 		}
-		if ( preg_match( '#^wp-content/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative ) ) {
+		if ( preg_match( '#^wp-content/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$#i', $relative ) ) {
 			return true;
 		}
-		if ( preg_match( '#^wp-content/[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative ) && ! self::is_expected_wp_content_root_php( $relative ) ) {
+		if ( preg_match( '#^wp-content/[^/]+\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$#i', $relative ) && ! self::is_expected_wp_content_root_php( $relative ) ) {
 			return true;
 		}
-		if ( preg_match( '#^wp-content/mu-plugins/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$#i', $relative ) ) {
+		if ( preg_match( '#^wp-content/mu-plugins/\.[^/]+\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$#i', $relative ) ) {
 			return true;
 		}
 		if ( preg_match( '#^wp-content/(?:uploads/.*|themes/[^/]+/.*|)?[a-f0-9]{10,64}\.zip$#i', $relative ) ) {
@@ -2324,7 +2303,8 @@ final class WPGUARD_Scanner {
 
 	private static function content_scannable( string $relative, int $size ): bool {
 		$extension = strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) );
-		$allowed = array( 'php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'phar', 'phps', 'inc', 'js', 'mjs', 'html', 'htm', 'css', 'svg', 'xml', 'json', 'txt', 'log', 'conf', 'config', 'ini', 'htaccess', 'user.ini', 'ico', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp' );
+		$allowed = array( 'js', 'mjs', 'cjs', 'bak', 'tmp', 'dat', 'old', 'pdf', 'html', 'htm', 'css', 'svg', 'xml', 'json', 'txt', 'log', 'conf', 'config', 'ini', 'htaccess', 'user.ini', 'ico', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp' );
+		if ( self::is_code_extension( $relative ) ) { return true; }
 		if ( '' === $extension ) {
 			return $size <= 2 * MB_IN_BYTES;
 		}
@@ -2341,15 +2321,15 @@ final class WPGUARD_Scanner {
 	}
 
 	private static function is_code_extension( string $relative ): bool {
-		return in_array( strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) ), array( 'php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'phar', 'phps', 'inc' ), true );
+		return self::is_executable_path( $relative );
 	}
 
 	private static function is_executable_path( string $relative ): bool {
-		return 1 === preg_match( '/\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$/i', $relative );
+		return 1 === preg_match( '/\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$/i', $relative );
 	}
 
 	private static function is_double_extension( string $relative ): bool {
-		return 1 === preg_match( '/\.(?:jpe?g|png|gif|webp|bmp|ico|txt|log|pdf|zip)\.(?:php(?:[0-9]+)?|phtml|phar|phps|inc)$/i', $relative );
+		return 1 === preg_match( '/\.(?:jpe?g|png|gif|webp|bmp|ico|txt|log|pdf|zip)\.(?:php(?:[0-9]+)?|phtml|pht|phar|phps|inc)$/i', $relative );
 	}
 
 
@@ -2372,7 +2352,7 @@ final class WPGUARD_Scanner {
 
 	private static function safe_excerpt( string $content, int $offset, string $relative ): string {
 		$basename = strtolower( basename( $relative ) );
-		if ( in_array( $basename, array( 'wp-config.php', '.env', 'config.php', 'configuration.php' ), true ) ) {
+		if ( preg_match( '/^(?:wp-config|config|configuration)(?:\.php)?(?:\.|$)|^\.env(?:\.|$)/i', $basename ) ) {
 			return '[Excerpt hidden because this file may contain credentials or secret keys.]';
 		}
 		$start = max( 0, $offset - 160 );

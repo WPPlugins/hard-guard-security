@@ -138,7 +138,6 @@ final class WPGUARD_Settings {
 			'ssl_referrer_policy'                => 'strict-origin-when-cross-origin',
 			'ssl_frame_options_enabled'          => 0,
 			'ssl_frame_options'                  => 'SAMEORIGIN',
-			'ssl_x_xss_protection_zero'          => 0,
 			'ssl_permissions_policy_enabled'     => 0,
 			'ssl_permissions_camera'             => 'none',
 			'ssl_permissions_microphone'         => 'none',
@@ -211,6 +210,7 @@ final class WPGUARD_Settings {
 
 		$value = get_option( self::OPTION, array() );
 		$value = is_array( $value ) ? $value : array();
+		unset( $value['ssl_x_xss_protection_zero'] ); // Retired setting; exclude it from runtime and exports.
 		// Migrate the 1.0.x Force HTTPS boolean to the explicit redirect method.
 		if ( ! array_key_exists( 'ssl_redirect_method', $value ) ) {
 			$value['ssl_redirect_method'] = ! empty( $value['ssl_force_https'] ) ? 'php' : 'none';
@@ -242,10 +242,21 @@ final class WPGUARD_Settings {
 
 	/** @param array<string,mixed> $settings */
 	public static function update( array $settings ): bool {
+		unset( $settings['ssl_x_xss_protection_zero'] );
 		$merged = wp_parse_args( $settings, self::defaults() );
 		$updated = update_option( self::OPTION, $merged, false );
 		self::$cache[ self::cache_key() ] = $merged;
 		return $updated;
+	}
+
+	/** Remove the retired SSL option without changing other stored settings. */
+	public static function remove_retired_ssl_setting(): void {
+		$stored = get_option( self::OPTION, array() );
+		if ( is_array( $stored ) && array_key_exists( 'ssl_x_xss_protection_zero', $stored ) ) {
+			unset( $stored['ssl_x_xss_protection_zero'] );
+			update_option( self::OPTION, $stored, false );
+			self::clear_cache();
+		}
 	}
 
 	/** @param mixed $value */

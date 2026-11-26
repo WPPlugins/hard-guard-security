@@ -16,6 +16,7 @@
 	var databaseScanCheckbox = document.getElementById('wpguard-scanner-database-scan');
 	var customPlugins = document.getElementById('wpguard-custom-plugins');
 	var customThemes = document.getElementById('wpguard-custom-themes');
+	var customUploads = document.getElementById('wpguard-custom-uploads');
 	var stopButton = document.getElementById('wpguard-scanner-stop');
 	var activeStartButton = null;
 	var activeStartButtonText = '';
@@ -120,6 +121,10 @@
 		});
 	}
 
+	function selectedCustomScope() {
+		return [customPlugins && customPlugins.checked ? 'plugins' : '', customThemes && customThemes.checked ? 'themes' : '', customUploads && customUploads.checked ? 'uploads' : ''].filter(Boolean).join('_');
+	}
+
 	function setButtonsDisabled(disabled) {
 		Array.prototype.forEach.call(startButtons, function (button) {
 			button.disabled = disabled;
@@ -129,6 +134,7 @@
 		}
 		if (customPlugins) { customPlugins.disabled = disabled; }
 		if (customThemes) { customThemes.disabled = disabled; }
+		if (customUploads) { customUploads.disabled = disabled; }
 	}
 
 	function restoreStartButton() {
@@ -515,9 +521,7 @@
 			}
 			var customScope = '';
 			if (type === 'custom') {
-				var plugins = customPlugins && customPlugins.checked;
-				var themes = customThemes && customThemes.checked;
-				customScope = plugins ? (themes ? 'plugins_themes' : 'plugins') : (themes ? 'themes' : '');
+				customScope = selectedCustomScope();
 				if (!customScope) {
 					window.alert(config.messages.customSelection);
 					return;

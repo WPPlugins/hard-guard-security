@@ -143,9 +143,10 @@ final class WPGUARD_Scanner_Admin {
 				<p class="description"><?php esc_html_e( 'Database Scan checks only wp_options, wp_posts, wp_postmeta and database persistence metadata, without scanning any files. Quick Scan with the checkbox checks wp_options; Full Scan with the checkbox checks all three tables. Database records are never modified or cleaned automatically.', 'hard-guard-security' ); ?></p>
 				<fieldset class="wpguard-custom-scan">
 					<legend><strong><?php esc_html_e( 'Custom Scan', 'hard-guard-security' ); ?></strong></legend>
-					<p class="description"><?php esc_html_e( 'Choose which installed plugin and theme directories to scan, including inactive ones. Uses Full Scan file detection and the same file limits, without a database or vulnerability scan. Must-use plugins are not included.', 'hard-guard-security' ); ?></p>
+					<p class="description"><?php esc_html_e( 'Choose plugin, theme and uploads directories to scan. Inactive plugins and themes are included. Uses Full Scan file detection and the same file limits, without a database or vulnerability scan. Must-use plugins are not included.', 'hard-guard-security' ); ?></p>
 					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-plugins" checked> <?php esc_html_e( 'Plugins', 'hard-guard-security' ); ?></label>
 					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-themes"> <?php esc_html_e( 'Themes', 'hard-guard-security' ); ?></label>
+					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-uploads"> <?php esc_html_e( 'Uploads', 'hard-guard-security' ); ?></label>
 					<button type="button" class="button button-secondary button-hero wpguard-scanner-start" data-scan-type="custom"><?php esc_html_e( 'Custom Scan', 'hard-guard-security' ); ?></button>
 				</fieldset>
 				<div class="wpguard-grid">

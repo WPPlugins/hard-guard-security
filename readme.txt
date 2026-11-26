@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.14.12
+Stable tag: 1.18.14.15
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,13 +40,14 @@ https://www.youtube.com/watch?v=CKiPjClNP9A
 
 * Quick and Full malware scans performed locally with scan history, SHA-256 ignore rules, quarantine, and restoration.
 * Live severity counters for open file findings, with clickable filters for Critical, High, Suspicious, Low and Informational results.
-* Manual Custom Scan for installed plugin directories, theme directories, or both, with the same file detection as Full Scan. Must-use plugins, external/symlink directories, database malware and vulnerability checks are not included.
+* Manual Custom Scan for any combination of installed plugin directories, theme directories and the configured uploads directory, with the same file detection as Full Scan. Must-use plugins, external/symlink directories, database malware and vulnerability checks are not included.
 * Optional read-only Database Malware Scanner for manual Quick/Full scans with separate SQL findings, context-aware behavioural heuristics, and SC-family persistence indicators in options/database triggers.
 * Full and Automatic scans include a separate Vulnerabilities & updates stage for WordPress Core, plugins, and themes.
 * Known-vulnerability matching is performed locally against a signed Hard Guard threat-intelligence database; plugin/theme inventory and scan results are not sent to Hard Guard.
 * Outdated components are identified separately from known vulnerabilities using WordPress' existing local update cache, without Hard Guard forcing an additional inventory request.
 * WordPress Core integrity checks using official WordPress.org checksums.
-* WordPress.org plugin file integrity verification using exact-version official checksum manifests.
+* WordPress.org plugin file integrity verification using exact-version official checksum manifests, including multiple valid checksums per file.
+* Tools > File Repair: manually preview and restore eligible modified or missing Core and WordPress.org plugin files, with a verified exact-version checksum and one local rollback backup.
 * File-permission diagnostics and checks for unexpected executable files.
 
 = Antispam & Country Blocking =
@@ -108,6 +109,8 @@ Cloudflare privacy policy: https://www.cloudflare.com/privacypolicy/
 When an administrator runs the WordPress Core integrity check, the plugin requests official checksum data for the installed WordPress version and locale. When an administrator runs Plugins file integrity, the plugin requests the official checksum manifest for each eligible installed plugin by plugin slug and exact installed version from `https://downloads.wordpress.org/plugin-checksums/<slug>/<version>.json`. Hard Guard uses a neutral `Hard-Guard-Security/<version>` User-Agent for plugin checksum requests. Website file contents, file hashes, user data, and the site URL are not intentionally sent in these requests; comparison is performed locally. As with any HTTPS request, WordPress.org can observe normal connection metadata such as the requesting server/proxy IP address and request time.
 
 Plugins that declare a non-WordPress.org update source are not queried. A missing manifest is reported as Unverified rather than unsafe.
+
+File Repair is administrator-initiated. It requests the exact Core version, locale and file path from api.wordpress.org and core.svn.wordpress.org, or the exact plugin slug, version and file path from downloads.wordpress.org and plugins.svn.wordpress.org. Only official file identifiers are requested; local file contents and hashes are not sent. The downloaded file must match the official checksum. The previous local file (up to 1 MiB) is retained as a non-autoloaded, base64-encoded database option until the administrator undoes the repair or discards the backup. The backup may contain sensitive or malicious content. File Repair requires direct writable filesystem access and appropriate update capabilities; themes, nonstandard plugin directories, missing parent directories, and unsupported sources are not repairable.
 
 WordPress.org privacy policy: https://wordpress.org/about/privacy/
 Core checksum reference: https://developer.wordpress.org/reference/functions/get_core_checksums/
@@ -208,6 +211,17 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.14.15 =
+* Tools: plugin integrity and File Repair share validated single or multiple official SHA-256 and MD5 checksums. Any matching digest of the preferred algorithm is accepted; SHA-256 mismatches never fall back to MD5.
+* Modified root readme.txt documentation is informational only after a bounded content check finds no suspicious indicators. Unreadable, oversized or suspicious documents remain warnings; executable file severity is unchanged.
+* File Repair refuses missing or invalid checksums, mismatching downloaded originals and files already matching an official alternative. No changes to minimum PHP or database schema.
+
+= 1.18.14.14 =
+* Scanner: Custom Scan now supports Uploads, alone or in any combination with Plugins and Themes. The configured uploads directory is used; the existing path restrictions, limits and heuristics remain in effect.
+* Tools: adds manual File Repair for eligible modified or missing WordPress Core and WordPress.org plugin files from existing integrity reports. Verifies exact-version official checksums over HTTPS before preview and again before atomic replacement.
+* Adds a local rollback backup, explicit confirmation, Undo Repair, backup discard and Audit Log events. Supports one file up to 1 MiB at a time; themes, unsupported sources, symlinks and external directories are not repaired.
+* No database schema changes or new PHP requirements.
+
 = 1.18.14.12 =
 * Scanner: adds an Other file findings summary card and clickable Critical, High, Suspicious, Low and Informational counters with distinct severity colors.
 * Live counters use exact open file findings by severity (including separate Low and Informational counts) for all scan modes. Severity links filter open results for the corresponding scan; the total file findings count still includes all statuses. Historical results retain their own counts.

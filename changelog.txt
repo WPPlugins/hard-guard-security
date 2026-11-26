@@ -1,3 +1,14 @@
+= 1.18.14.15 =
+* Tools: plugin integrity and File Repair share validated single or multiple official SHA-256 and MD5 checksums. Any matching digest of the preferred algorithm is accepted; SHA-256 mismatches never fall back to MD5.
+* Modified root readme.txt documentation is informational only after a bounded content check finds no suspicious indicators. Unreadable, oversized or suspicious documents remain warnings; executable file severity is unchanged.
+* File Repair refuses missing or invalid checksums, mismatching downloaded originals and files already matching an official alternative. No changes to minimum PHP or database schema.
+
+= 1.18.14.14 =
+* Scanner: Custom Scan now supports Uploads, alone or in any combination with Plugins and Themes. The configured uploads directory is used; the existing path restrictions, limits and heuristics remain in effect.
+* Tools: adds manual File Repair for eligible modified or missing WordPress Core and WordPress.org plugin files from existing integrity reports. Verifies exact-version official checksums over HTTPS before preview and again before atomic replacement.
+* Adds a local rollback backup, explicit confirmation, Undo Repair, backup discard and Audit Log events. Supports one file up to 1 MiB at a time; themes, unsupported sources, symlinks and external directories are not repaired.
+* No database schema changes or new PHP requirements.
+
 = 1.18.14.12 =
 * Scanner: adds an Other file findings summary card and clickable Critical, High, Suspicious, Low and Informational counters with distinct severity colors.
 * Live counters use exact open file findings by severity (including separate Low and Informational counts) for all scan modes. Severity links filter open results for the corresponding scan; the total file findings count still includes all statuses. Historical results retain their own counts.

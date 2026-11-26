@@ -26,6 +26,7 @@ final class WPGUARD_Admin {
 		add_action( 'admin_post_wpguard_export', array( $this, 'export_settings' ) );
 		add_action( 'admin_post_wpguard_import', array( $this, 'import_settings' ) );
 		add_action( 'admin_post_wpguard_generate_recovery', array( $this, 'generate_recovery' ) );
+		add_action( 'admin_post_wpguard_file_repair', array( $this, 'file_repair' ) );
 		add_action( 'admin_post_wpguard_run_file_integrity', array( $this, 'run_file_integrity' ) );
 		add_action( 'admin_post_wpguard_run_plugin_integrity', array( $this, 'run_plugin_integrity' ) );
 		add_action( 'admin_post_wpguard_run_permissions_scan', array( $this, 'run_permissions_scan' ) );
@@ -85,7 +86,7 @@ final class WPGUARD_Admin {
 					'quickScan'         => __( 'Quick Scan', 'hard-guard-security' ),
 					'fullScan'          => __( 'Full Scan', 'hard-guard-security' ),
 					'customScan'        => __( 'Custom Scan', 'hard-guard-security' ),
-					'customSelection'   => __( 'Select Plugins, Themes or both before starting Custom Scan.', 'hard-guard-security' ),
+					'customSelection'   => __( 'Select at least one of Plugins, Themes or Uploads before starting Custom Scan.', 'hard-guard-security' ),
 					'databaseScan'      => __( 'Database Scan', 'hard-guard-security' ),
 					'fullConfirm'       => __( 'A Full Scan can use substantial CPU and disk I/O. Start it now?', 'hard-guard-security' ),
 					'stopConfirm'       => __( 'Stop the current scan? Partial results will remain available.', 'hard-guard-security' ),
@@ -997,6 +998,7 @@ final class WPGUARD_Admin {
 				</form>
 				<?php $this->render_plugin_integrity_result( is_array( $plugin_integrity_result ) ? $plugin_integrity_result : array() ); ?>
 			</div>
+			<?php $this->render_file_repair( is_array( $integrity_result ) ? $integrity_result : array(), is_array( $plugin_integrity_result ) ? $plugin_integrity_result : array() ); ?>
 			<div class="wpguard-panel">
 				<h2><?php esc_html_e( 'File Permissions Scan', 'hard-guard-security' ); ?></h2>
 				<p><?php esc_html_e( 'Reviews important WordPress paths and recursively checks core, plugin and theme directories for world-writable, group-writable, executable or unusually exposed permissions. The report lists every checked item and orders results Critical, Warning, then Good.', 'hard-guard-security' ); ?></p>
@@ -1960,6 +1962,98 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 	}
 
 
+	private function render_file_repair( array $core, array $plugins ): void {
+		$backup = WPGUARD_File_Repair::backup();
+		$key = 'wpguard_repair_preview_' . get_current_user_id();
+		$preview = get_transient( $key );
+		?>
+		<div class="wpguard-panel" id="wpguard-file-repair">
+			<h2><?php esc_html_e( 'File Repair', 'hard-guard-security' ); ?></h2>
+			<p><?php esc_html_e( 'Restore a modified or missing Core or WordPress.org plugin file from a verified exact-version official source. Run the integrity checks above first. Repair is manual and does not prove that a site is free of malware.', 'hard-guard-security' ); ?></p>
+			<p class="description"><?php esc_html_e( 'One file and one rollback backup at a time (1 MiB per file). Requires direct writable filesystem access. Themes, custom/premium plugins, external directories, symlinks, and Hard Guard Security itself are not supported. Keep a full site backup before proceeding.', 'hard-guard-security' ); ?></p>
+			<?php if ( $backup && WPGUARD_File_Repair::allowed( (string) ( $backup['scope'] ?? '' ) ) ) : ?>
+				<h3><?php esc_html_e( 'Pending repair backup', 'hard-guard-security' ); ?></h3>
+				<p><code><?php echo esc_html( (string) $backup['relative'] ); ?></code></p>
+				<p><?php esc_html_e( 'Undo restores the previous bytes, which may contain malware, or removes a previously missing file. Discard permanently deletes the rollback copy. Review the site before choosing either action.', 'hard-guard-security' ); ?></p>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+					<input type="hidden" name="action" value="wpguard_file_repair">
+					<input type="hidden" name="backup_id" value="<?php echo esc_attr( (string) $backup['id'] ); ?>">
+					<?php wp_nonce_field( 'wpguard_file_repair' ); ?>
+					<label><input type="checkbox" name="confirm" value="1" required> <?php esc_html_e( 'I understand the consequences and confirm the selected action.', 'hard-guard-security' ); ?></label>
+					<p><button class="button" name="operation" value="undo"><?php esc_html_e( 'Undo repair', 'hard-guard-security' ); ?></button> <button class="button" name="operation" value="discard"><?php esc_html_e( 'Discard backup', 'hard-guard-security' ); ?></button></p>
+				</form>
+			<?php elseif ( $backup ) : ?>
+				<p><?php esc_html_e( 'A backup exists. An administrator with the corresponding update capability must resolve it.', 'hard-guard-security' ); ?></p>
+			<?php elseif ( WPGUARD_File_Repair::allowed( 'core' ) || WPGUARD_File_Repair::allowed( 'plugin' ) ) : ?>
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+					<input type="hidden" name="action" value="wpguard_file_repair"><input type="hidden" name="operation" value="preview">
+					<?php wp_nonce_field( 'wpguard_file_repair' ); ?>
+					<label for="wpguard-repair-candidate"><?php esc_html_e( 'Modified or missing file', 'hard-guard-security' ); ?></label>
+					<select id="wpguard-repair-candidate" name="candidate" required><option value=""><?php esc_html_e( 'Select a file from the latest integrity reports', 'hard-guard-security' ); ?></option>
+					<?php foreach ( array( 'core' => $core, 'plugin' => $plugins ) as $scope => $report ) : if ( ! WPGUARD_File_Repair::allowed( $scope ) ) { continue; } ?>
+						<?php foreach ( (array) ( $report['findings'] ?? array() ) as $index => $finding ) : if ( ! in_array( $finding['change'] ?? '', array( 'modified', 'removed' ), true ) ) { continue; } ?>
+							<option value="<?php echo esc_attr( $scope . ':' . $index ); ?>"><?php echo esc_html( ( 'core' === $scope ? 'Core' : (string) ( $finding['slug'] ?? '' ) ) . ' — ' . (string) ( $finding['file'] ?? '' ) . ' (' . (string) $finding['change'] . ')' ); ?></option>
+						<?php endforeach; ?>
+					<?php endforeach; ?>
+					</select>
+					<button class="button button-secondary"><?php esc_html_e( 'Verify original and preview', 'hard-guard-security' ); ?></button>
+				</form>
+				<?php if ( is_array( $preview ) && ! empty( $preview['descriptor'] ) && WPGUARD_File_Repair::allowed( (string) $preview['descriptor']['scope'] ) ) : ?>
+					<h3><?php esc_html_e( 'Verified repair preview', 'hard-guard-security' ); ?></h3>
+					<p><code><?php echo esc_html( (string) $preview['descriptor']['relative'] ); ?></code></p>
+					<p><?php esc_html_e( 'Installed version:', 'hard-guard-security' ); ?> <?php echo esc_html( (string) $preview['descriptor']['version'] ); ?><br><?php esc_html_e( 'Current SHA-256:', 'hard-guard-security' ); ?> <code class="wpguard-break-all"><?php echo esc_html( (string) $preview['before'] ); ?></code><br><?php esc_html_e( 'Verified original SHA-256:', 'hard-guard-security' ); ?> <code class="wpguard-break-all"><?php echo esc_html( (string) $preview['after'] ); ?></code></p>
+					<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+						<input type="hidden" name="action" value="wpguard_file_repair"><input type="hidden" name="operation" value="repair"><input type="hidden" name="token" value="<?php echo esc_attr( (string) $preview['token'] ); ?>">
+						<?php wp_nonce_field( 'wpguard_file_repair' ); ?>
+						<label><input type="checkbox" name="confirm" value="1" required> <?php esc_html_e( 'I have reviewed the target and accept that local customizations will be replaced. Create a rollback backup and repair this file.', 'hard-guard-security' ); ?></label>
+						<?php submit_button( __( 'Repair / restore file', 'hard-guard-security' ), 'primary' ); ?>
+					</form>
+				<?php endif; ?>
+			<?php else : ?>
+				<p><?php esc_html_e( 'File Repair is unavailable with your current update capabilities or filesystem policy.', 'hard-guard-security' ); ?></p>
+			<?php endif; ?>
+		</div>
+		<?php
+	}
+
+	public function file_repair(): void {
+		$this->guard_post( 'wpguard_file_repair' );
+		$key = 'wpguard_repair_preview_' . get_current_user_id();
+		$operation = isset( $_POST['operation'] ) && is_string( $_POST['operation'] ) ? sanitize_key( wp_unslash( $_POST['operation'] ) ) : '';
+		try {
+			if ( 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) { throw new RuntimeException( __( 'POST required.', 'hard-guard-security' ) ); }
+			if ( 'preview' === $operation ) {
+				delete_transient( $key );
+				$selection = isset( $_POST['candidate'] ) && is_string( $_POST['candidate'] ) ? sanitize_text_field( wp_unslash( $_POST['candidate'] ) ) : '';
+				if ( ! preg_match( '/^(core|plugin):([0-9]{1,6})$/D', $selection, $match ) || WPGUARD_File_Repair::backup() ) { throw new RuntimeException( __( 'Select a valid candidate and resolve any previous backup first.', 'hard-guard-security' ) ); }
+				$preview = WPGUARD_File_Repair::preview( $match[1], (int) $match[2] );
+				if ( ! set_transient( $key, $preview, 10 * MINUTE_IN_SECONDS ) ) { throw new RuntimeException( __( 'Could not save the repair preview.', 'hard-guard-security' ) ); }
+				$this->set_notice( 'success', __( 'Original file verified. Review and confirm the repair below.', 'hard-guard-security' ) );
+			} else {
+				if ( ! isset( $_POST['confirm'] ) || '1' !== $_POST['confirm'] ) { throw new RuntimeException( __( 'Explicit confirmation is required.', 'hard-guard-security' ) ); }
+				if ( 'repair' === $operation ) {
+					$preview = get_transient( $key );
+					$token = isset( $_POST['token'] ) && is_string( $_POST['token'] ) ? sanitize_text_field( wp_unslash( $_POST['token'] ) ) : '';
+					if ( ! is_array( $preview ) || empty( $preview['token'] ) || ! hash_equals( $preview['token'], $token ) ) { throw new RuntimeException( __( 'Preview expired or changed. Verify the original again.', 'hard-guard-security' ) ); }
+					delete_transient( $key );
+					WPGUARD_File_Repair::repair( $preview );
+					$path = $preview['descriptor']['relative'];
+				} elseif ( in_array( $operation, array( 'undo', 'discard' ), true ) ) {
+					$id = isset( $_POST['backup_id'] ) && is_string( $_POST['backup_id'] ) ? sanitize_text_field( wp_unslash( $_POST['backup_id'] ) ) : '';
+					$path = WPGUARD_File_Repair::resolve( $id, 'undo' === $operation );
+				} else { throw new RuntimeException( __( 'Unknown repair action.', 'hard-guard-security' ) ); }
+				$this->set_notice( 'success', __( 'File Repair operation completed. Rerun the integrity scan to refresh the report.', 'hard-guard-security' ) );
+				WPGUARD_Logger::log( 'file_repair_' . $operation, WPGUARD_IP::client_ip(), wp_get_current_user()->user_login, __( 'Manual File Repair operation completed.', 'hard-guard-security' ), array( 'path' => $path ), false );
+			}
+		} catch ( RuntimeException $e ) {
+			$this->set_notice( 'error', $e->getMessage() );
+		} catch ( Throwable $e ) {
+			$this->set_notice( 'error', __( 'File Repair could not complete. Check the backup and current file before retrying.', 'hard-guard-security' ) );
+		}
+		wp_safe_redirect( admin_url( 'admin.php?page=wpguard-tools#wpguard-file-repair' ) );
+		exit;
+	}
+
 	public function run_file_integrity(): void {
 		$this->guard_post( 'wpguard_run_file_integrity' );
 		$result = WPGUARD_File_Integrity::scan_integrity();
@@ -1985,15 +2079,18 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 		$critical = (int) ( $result['critical_count'] ?? 0 );
 		$warnings = (int) ( $result['warning_count'] ?? 0 );
 		$changed  = (int) ( $result['changed_count'] ?? 0 );
+		$informational = (int) ( $result['informational_count'] ?? 0 );
 		$unverified = (int) ( $result['unverifiable_count'] ?? 0 );
 		if ( ! empty( $result['errors'] ) ) {
 			$this->set_notice( 'warning', __( 'The Plugins file integrity scan completed with one or more retrieval or filesystem errors. Review the report below.', 'hard-guard-security' ) );
 		} elseif ( $critical > 0 ) {
 			/* translators: %d: number of critical checksum findings. */
 			$this->set_notice( 'warning', sprintf( _n( 'The plugin integrity scan found %d critical file difference.', 'The plugin integrity scan found %d critical file differences.', $critical, 'hard-guard-security' ), $critical ) );
-		} elseif ( $changed > 0 || $warnings > 0 ) {
+		} elseif ( $warnings > 0 ) {
 			/* translators: %d: number of plugins with file differences. */
 			$this->set_notice( 'warning', sprintf( _n( 'The plugin integrity scan found changes in %d plugin.', 'The plugin integrity scan found changes in %d plugins.', $changed, 'hard-guard-security' ), $changed ) );
+		} elseif ( $informational > 0 ) {
+			$this->set_notice( 'success', __( 'Plugin integrity completed with informational documentation differences. Review the report; no warning or critical file difference was recorded.', 'hard-guard-security' ) );
 		} else {
 			$message = __( 'All verifiable WordPress.org plugins match their official checksum manifests.', 'hard-guard-security' );
 			if ( $unverified > 0 ) {
@@ -2002,7 +2099,7 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 			}
 			$this->set_notice( 'success', $message );
 		}
-		WPGUARD_Logger::log( 'plugin_integrity_scan', WPGUARD_IP::client_ip(), wp_get_current_user()->user_login, __( 'Manual plugin file integrity scan completed.', 'hard-guard-security' ), array( 'critical' => $critical, 'warnings' => $warnings, 'changed_plugins' => $changed, 'unverified_plugins' => $unverified ), false );
+		WPGUARD_Logger::log( 'plugin_integrity_scan', WPGUARD_IP::client_ip(), wp_get_current_user()->user_login, __( 'Manual plugin file integrity scan completed.', 'hard-guard-security' ), array( 'critical' => $critical, 'warnings' => $warnings, 'informational' => $informational, 'changed_plugins' => $changed, 'unverified_plugins' => $unverified ), false );
 		wp_safe_redirect( admin_url( 'admin.php?page=wpguard-tools#wpguard-plugin-integrity-results' ) );
 		exit;
 	}
@@ -2124,6 +2221,9 @@ Time (UTC): %3$s', 'hard-guard-security' ),
 				<div class="wpguard-card"><strong><?php echo esc_html( (string) ( $result['checked_files'] ?? 0 ) ); ?></strong><span><?php esc_html_e( 'files checksummed', 'hard-guard-security' ); ?></span></div>
 			</div>
 			<?php $this->render_scan_errors( $result ); ?>
+			<?php if ( ! empty( $result['informational_count'] ) ) : ?>
+				<p class="description"><?php echo esc_html( sprintf( /* translators: %d: informational findings. */ __( 'Informational documentation differences: %d', 'hard-guard-security' ), (int) $result['informational_count'] ) ); ?></p>
+			<?php endif; ?>
 			<?php $this->render_plugin_integrity_plugins( is_array( $result['plugins'] ?? null ) ? $result['plugins'] : array() ); ?>
 			<?php $this->render_plugin_integrity_findings( is_array( $result['findings'] ?? null ) ? $result['findings'] : array() ); ?>
 			<?php if ( ! empty( $result['truncated'] ) ) : ?>

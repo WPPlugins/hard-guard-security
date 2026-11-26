@@ -3,6 +3,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+require_once __DIR__ . '/class-wpguard-official-checksums.php';
+
 /**
  * On-demand WordPress core integrity and file-permission diagnostics.
  */
@@ -135,6 +137,7 @@ final class WPGUARD_File_Integrity {
 			'checked_files'       => 0,
 			'critical_count'      => 0,
 			'warning_count'       => 0,
+			'informational_count' => 0,
 			'modified_count'      => 0,
 			'missing_count'       => 0,
 			'added_count'         => 0,
@@ -196,6 +199,7 @@ final class WPGUARD_File_Integrity {
 				'checked_files'  => 0,
 				'critical_count' => 0,
 				'warning_count'  => 0,
+				'informational_count' => 0,
 				'modified_count' => 0,
 				'missing_count'  => 0,
 				'added_count'    => 0,
@@ -252,7 +256,7 @@ final class WPGUARD_File_Integrity {
 
 			foreach ( $files as $relative => $hashes ) {
 				$relative = self::normalise_relative_path( (string) $relative );
-				if ( '' === $relative || ! self::safe_relative_path( $relative ) || ! is_array( $hashes ) ) {
+				if ( '' === $relative || ! self::safe_relative_path( $relative ) ) {
 					continue;
 				}
 				$expected[ $relative ] = $hashes;
@@ -274,17 +278,26 @@ final class WPGUARD_File_Integrity {
 					continue;
 				}
 
-				$algorithm = ! empty( $hashes['sha256'] ) ? 'sha256' : ( ! empty( $hashes['md5'] ) ? 'md5' : '' );
-				$expected_hash = '' !== $algorithm ? strtolower( (string) $hashes[ $algorithm ] ) : '';
-				if ( '' === $algorithm || '' === $expected_hash ) {
+				$selection = WPGUARD_Official_Checksums::select( $hashes );
+				if ( empty( $selection ) ) {
 					self::add_plugin_integrity_finding( $result, $plugin_result, 'warning', 'checksum-unavailable', $relative, __( 'The official manifest did not provide a usable SHA-256 or MD5 checksum for this file.', 'hard-guard-security' ) );
 					continue;
 				}
-				$actual_hash = @hash_file( $algorithm, $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An unreadable file becomes an integrity finding instead of aborting the scan.
-				if ( ! is_string( $actual_hash ) || ! hash_equals( $expected_hash, strtolower( $actual_hash ) ) ) {
+				$actual_hash = @hash_file( $selection['algorithm'], $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Handle unreadable files without aborting the scan.
+				if ( ! is_string( $actual_hash ) ) {
+					self::add_plugin_integrity_finding( $result, $plugin_result, 'warning', 'unreadable', $relative, __( 'The installed file could not be read for checksum verification.', 'hard-guard-security' ) );
+					continue;
+				}
+				if ( ! WPGUARD_Official_Checksums::matches( $selection, $actual_hash ) ) {
 					++$result['modified_count'];
 					++$plugin_result['modified_count'];
-					self::add_plugin_integrity_finding( $result, $plugin_result, self::is_executable_script( $relative ) ? 'critical' : 'warning', 'modified', $relative, __( 'The installed file checksum does not match the official WordPress.org checksum for this exact plugin version.', 'hard-guard-security' ) );
+					$status = self::is_executable_script( $relative ) ? 'critical' : 'warning';
+					$message = __( 'The installed file checksum does not match any official WordPress.org checksum for this exact plugin version.', 'hard-guard-security' );
+					if ( 'readme.txt' === strtolower( $relative ) && self::ordinary_readme( $absolute, $selection['algorithm'], $actual_hash ) ) {
+						$status = 'informational';
+						$message = __( 'The documentation differs from all official checksums. No suspicious content indicators were detected in the bounded text check. This is not a malware clearance.', 'hard-guard-security' );
+					}
+					self::add_plugin_integrity_finding( $result, $plugin_result, $status, 'modified', $relative, $message );
 				}
 			}
 
@@ -300,6 +313,10 @@ final class WPGUARD_File_Integrity {
 				$plugin_result['status'] = 'warning';
 				$plugin_result['note']   = __( 'One or more plugin files differ from the official package and require review.', 'hard-guard-security' );
 				++$result['changed_count'];
+			} elseif ( $plugin_result['informational_count'] > 0 ) {
+				$plugin_result['status'] = 'informational';
+				$plugin_result['note'] = __( 'Only informational documentation differences were recorded; the files do not all match the official package.', 'hard-guard-security' );
+				++$result['changed_count'];
 			} else {
 				$plugin_result['status'] = 'good';
 				$plugin_result['note']   = __( 'All files covered by the official checksum manifest match this installed version.', 'hard-guard-security' );
@@ -314,6 +331,17 @@ final class WPGUARD_File_Integrity {
 
 		self::sort_plugin_integrity_result( $result );
 		return $result;
+	}
+
+	/** Only downgrade ordinary root-level documentation, not unchecked or executable content. */
+	private static function ordinary_readme( string $absolute, string $algorithm, string $actual_hash ): bool {
+		$limit = 1048576;
+		$contents = @file_get_contents( $absolute, false, null, 0, $limit + 1 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A failed read keeps the warning.
+		if ( ! is_string( $contents ) || strlen( $contents ) > $limit || ! hash_equals( $actual_hash, hash( $algorithm, $contents ) ) ) { return false; }
+		if ( 1 !== preg_match( '//u', $contents ) || 0 !== preg_match( '~[\x00-\x08\x0b\x0c\x0e-\x1f]|<\?|<\s*(?:script|iframe|object|embed|svg|form|meta|base|link)\b|\bon[a-z]+\s*=|(?:javascript|vbscript)\s*:|data\s*:\s*text/html~i', $contents ) ) { return false; }
+		if ( ! class_exists( 'WPGUARD_Behavioural_Heuristics' ) ) { return false; }
+		$js = WPGUARD_Behavioural_Heuristics::analyse_javascript( $contents, true );
+		return empty( $js['rules'] );
 	}
 
 	/** @param mixed $update_cache */
@@ -401,7 +429,7 @@ final class WPGUARD_File_Integrity {
 					continue;
 				}
 				$relative = self::normalise_relative_path( substr( $path, strlen( $prefix ) ) );
-				if ( '' === $relative || isset( $expected[ $relative ] ) ) {
+				if ( '' === $relative || array_key_exists( $relative, $expected ) ) {
 					continue;
 				}
 				++$result['added_count'];
@@ -432,6 +460,9 @@ final class WPGUARD_File_Integrity {
 		if ( 'critical' === $status ) {
 			++$result['critical_count'];
 			++$plugin_result['critical_count'];
+		} elseif ( 'informational' === $status ) {
+			++$result['informational_count'];
+			++$plugin_result['informational_count'];
 		} else {
 			++$result['warning_count'];
 			++$plugin_result['warning_count'];
@@ -453,7 +484,7 @@ final class WPGUARD_File_Integrity {
 
 	/** @param array<string,mixed> $result */
 	private static function sort_plugin_integrity_result( array &$result ): void {
-		$severity = array( 'critical' => 0, 'warning' => 1, 'error' => 2, 'unverified' => 3, 'good' => 4 );
+		$severity = array( 'critical' => 0, 'warning' => 1, 'error' => 2, 'unverified' => 3, 'informational' => 4, 'good' => 5 );
 		usort(
 			$result['plugins'],
 			static function ( array $left, array $right ) use ( $severity ): int {
@@ -466,7 +497,7 @@ final class WPGUARD_File_Integrity {
 		usort(
 			$result['findings'],
 			static function ( array $left, array $right ): int {
-				$order = array( 'critical' => 0, 'warning' => 1 );
+				$order = array( 'critical' => 0, 'warning' => 1, 'informational' => 2 );
 				$cmp = ( $order[ sanitize_key( (string) ( $left['status'] ?? 'warning' ) ) ] ?? 9 ) <=> ( $order[ sanitize_key( (string) ( $right['status'] ?? 'warning' ) ) ] ?? 9 );
 				if ( 0 !== $cmp ) {
 					return $cmp;

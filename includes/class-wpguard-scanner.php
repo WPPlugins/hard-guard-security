@@ -46,7 +46,7 @@ final class WPGUARD_Scanner {
 		if ( 'custom' === $type ) {
 			$custom_roots = self::custom_scan_roots( $custom_scope, $root );
 			if ( empty( $custom_roots ) ) {
-				return array( 'error' => __( 'Select Plugins or Themes. All selected directories must be readable, non-symlink directories inside the WordPress installation.', 'hard-guard-security' ) );
+				return array( 'error' => __( 'Select Plugins, Themes or Uploads. All selected directories must be readable, non-symlink directories inside the WordPress installation.', 'hard-guard-security' ) );
 			}
 		}
 		$context  = array(
@@ -2422,16 +2422,19 @@ final class WPGUARD_Scanner {
 	/** @return array<int,array<string,string>> */
 	/** Resolve only administrator-selected, WordPress-defined directory groups. */
 	private static function custom_scan_roots( string $scope, string $root ): array {
-		if ( ! in_array( $scope, array( 'plugins', 'themes', 'plugins_themes' ), true ) ) {
+		if ( ! in_array( $scope, array( 'plugins', 'themes', 'uploads', 'plugins_themes', 'plugins_uploads', 'themes_uploads', 'plugins_themes_uploads' ), true ) ) {
 			return array();
 		}
 		$directories = array();
-		if ( 'themes' !== $scope ) {
+		if ( in_array( 'plugins', explode( '_', $scope ), true ) ) {
 			$directories[] = WP_PLUGIN_DIR;
 		}
-		if ( 'plugins' !== $scope ) {
+		if ( in_array( 'themes', explode( '_', $scope ), true ) ) {
 			global $wp_theme_directories;
 			$directories = array_merge( $directories, ! empty( $wp_theme_directories ) && is_array( $wp_theme_directories ) ? $wp_theme_directories : array( get_theme_root() ) );
+		}
+		if ( in_array( 'uploads', explode( '_', $scope ), true ) ) {
+			$directories[] = WPGUARD_Filesystem::uploads_root_dir();
 		}
 		$roots = array();
 		foreach ( $directories as $directory ) {
@@ -2676,6 +2679,10 @@ final class WPGUARD_Scanner {
 			'plugins' => __( 'Plugins', 'hard-guard-security' ),
 			'themes' => __( 'Themes', 'hard-guard-security' ),
 			'plugins_themes' => __( 'Plugins and Themes', 'hard-guard-security' ),
+			'uploads' => __( 'Uploads', 'hard-guard-security' ),
+			'plugins_uploads' => __( 'Plugins and Uploads', 'hard-guard-security' ),
+			'themes_uploads' => __( 'Themes and Uploads', 'hard-guard-security' ),
+			'plugins_themes_uploads' => __( 'Plugins, Themes and Uploads', 'hard-guard-security' ),
 		);
 		$scope = (string) ( $context['custom_scope'] ?? '' );
 		return isset( $scopes[ $scope ] ) ? $label . ' — ' . $scopes[ $scope ] : $label;

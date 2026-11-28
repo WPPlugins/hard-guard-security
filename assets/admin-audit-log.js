@@ -68,6 +68,9 @@
 	var users = root.querySelector('[data-live-users]');
 	var status = root.querySelector('[data-live-status]');
 	var timer = null;
+	var busy = false;
+	var paused = false;
+	var interval = 15000;
 
 	function textCell(value) {
 		var cell = document.createElement('td');
@@ -126,7 +129,7 @@
 			var empty = document.createElement('tr');
 			var cell = document.createElement('td');
 			cell.colSpan = 5;
-			cell.textContent = messages.noVisitors || 'No visitors have loaded or navigated to a monitored page in the last 45 seconds.';
+			cell.textContent = messages.noVisitors || 'No visitors have loaded or navigated to a monitored page in the last 75 seconds.';
 			empty.appendChild(cell);
 			rows.appendChild(empty);
 			return;
@@ -150,10 +153,19 @@
 		});
 	}
 
-	function poll() {
-		if (document.visibilityState === 'hidden') {
-			return;
+	function cancelTimer() {
+		if (timer !== null) { window.clearTimeout(timer); timer = null; }
+	}
+	function schedule() {
+		cancelTimer();
+		if (!paused && !busy && document.visibilityState !== 'hidden') {
+			timer = window.setTimeout(poll, interval);
 		}
+	}
+	function poll() {
+		cancelTimer();
+		if (paused || busy || document.visibilityState === 'hidden') { return; }
+		busy = true;
 		var body = new URLSearchParams();
 		body.set('action', 'wpguard_live_traffic_poll');
 		body.set('nonce', nonce);
@@ -165,26 +177,22 @@
 		}).then(function (response) {
 			return response.json();
 		}).then(function (payload) {
-			if (!payload || !payload.success || !payload.data) {
-				throw new Error('poll_failed');
-			}
+			if (!payload || !payload.success || !payload.data) { throw new Error('poll_failed'); }
+			interval = Math.max(15000, Number(payload.data.interval) || 15000);
 			render(payload.data);
 		}).catch(function () {
 			status.textContent = messages.interrupted || 'Connection interrupted';
 			status.classList.remove('is-active');
+		}).then(function () {
+			busy = false;
+			schedule();
 		});
 	}
 
 	poll();
-	timer = window.setInterval(poll, 10000);
 	document.addEventListener('visibilitychange', function () {
-		if (document.visibilityState === 'visible') {
-			poll();
-		}
+		if (document.visibilityState === 'visible') { poll(); } else { cancelTimer(); }
 	});
-	window.addEventListener('pagehide', function () {
-		if (timer) {
-			window.clearInterval(timer);
-		}
-	});
+	window.addEventListener('pagehide', function () { paused = true; cancelTimer(); });
+	window.addEventListener('pageshow', function (event) { paused = false; if (event.persisted) { poll(); } });
 }());

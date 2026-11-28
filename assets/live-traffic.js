@@ -1,7 +1,7 @@
 (function () {
 	'use strict';
 
-	if (!window.wpguardLiveTraffic || !window.fetch || !window.sessionStorage) {
+	if (!window.wpguardLiveTraffic || !window.fetch) {
 		return;
 	}
 
@@ -9,34 +9,52 @@
 	var storageKey = 'wpguardLiveVisitorId';
 	var visitorId = '';
 	var stopped = false;
+	var paused = false;
+	var busy = false;
 	var timer = null;
+	var base = Math.max(30000, Number(config.interval) || 30000);
+	var delay = base;
+	var nextAt = 0;
 
-	try {
-		visitorId = window.sessionStorage.getItem(storageKey) || '';
-		if (!visitorId) {
-			if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-				visitorId = window.crypto.randomUUID().replace(/-/g, '');
-			} else {
-				visitorId = String(Date.now()) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
-			}
-			window.sessionStorage.setItem(storageKey, visitorId);
+	function newId() {
+		if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+			return window.crypto.randomUUID().replace(/-/g, '');
 		}
+		return String(Date.now()) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+	}
+	try {
+		visitorId = window.sessionStorage.getItem(storageKey) || newId();
+		window.sessionStorage.setItem(storageKey, visitorId);
 	} catch (e) {
-		visitorId = String(Date.now()) + Math.random().toString(36).slice(2);
+		visitorId = newId();
 	}
 
-	function stop() {
-		stopped = true;
-		if (timer) {
-			window.clearInterval(timer);
+	function cancelTimer() {
+		if (timer !== null) {
+			window.clearTimeout(timer);
 			timer = null;
 		}
 	}
-
-	function ping() {
-		if (stopped || document.visibilityState === 'hidden') {
+	function stop() {
+		stopped = true;
+		cancelTimer();
+	}
+	function schedule() {
+		cancelTimer();
+		if (stopped || paused || busy || document.visibilityState === 'hidden') {
 			return;
 		}
+		timer = window.setTimeout(ping, Math.max(0, nextAt - Date.now()));
+	}
+	function backoff() {
+		delay = Math.min(Math.max(base, 120000), Math.max(base, delay * 2));
+	}
+	function ping() {
+		timer = null;
+		if (stopped || paused || busy || document.visibilityState === 'hidden') {
+			return;
+		}
+		busy = true;
 		var body = new URLSearchParams();
 		body.set('action', config.action);
 		body.set('token', config.token);
@@ -50,19 +68,23 @@
 			body: body.toString(),
 			keepalive: true
 		}).then(function (response) {
-			/* A cached page can contain the temporary monitor script after monitoring ended.
-			 * Stop immediately on 403 so that stale cached HTML cannot keep generating requests. */
 			if (response.status === 403) {
-				stop();
+				stop(); // A stale cached page must not keep sending heartbeats.
+			} else if (response.ok) {
+				delay = base;
+			} else {
+				backoff(); // Includes 429 and server-side failures.
 			}
-		}).catch(function () {});
+		}).catch(backoff).then(function () {
+			busy = false;
+			nextAt = Date.now() + delay + Math.floor(Math.random() * 5000);
+			schedule();
+		});
 	}
 
-	ping();
-	timer = window.setInterval(ping, Math.max(8000, Number(config.interval) || 20000));
-	document.addEventListener('visibilitychange', function () {
-		if (document.visibilityState === 'visible') {
-			ping();
-		}
-	});
+	nextAt = Date.now() + Math.floor(Math.random() * 1000);
+	schedule();
+	document.addEventListener('visibilitychange', schedule);
+	window.addEventListener('pagehide', function () { paused = true; cancelTimer(); });
+	window.addEventListener('pageshow', function () { paused = false; schedule(); });
 }());

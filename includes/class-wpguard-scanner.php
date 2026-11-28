@@ -16,6 +16,84 @@ final class WPGUARD_Scanner {
 	private const SCAN_FILES_BATCH      = 10;
 	private const MAX_FINDINGS_PER_SCAN = 2000;
 	private const OPTION_IGNORED_HASHES = 'wpguard_scanner_ignored_hashes';
+	public const DEFAULT_SKIP_EXTENSIONS = 'mp3,mp4,mov,avi,flv,wav,otf,ttf,woff,woff2';
+
+	/** Allow only deliberately supported non-code extensions. */
+	public static function sanitize_scan_exclusions( array $settings ): array {
+		$allowed = explode( ',', self::DEFAULT_SKIP_EXTENSIONS . ',jpg,jpeg,png,gif,webp,bmp,ico,pdf,doc,docx,ppt,pptx,pps,ppsx,xls,xlsx,zip,rar,7z,gz' );
+		$extensions = array();
+		$directories = array();
+		$invalid = false;
+		foreach ( array( 'scanner_skip_extensions', 'scanner_skip_directories' ) as $key ) {
+			$raw = $settings[ $key ] ?? ( 'scanner_skip_extensions' === $key ? self::DEFAULT_SKIP_EXTENSIONS : '' );
+			if ( ! is_string( $raw ) || strlen( $raw ) > 8192 ) {
+				$invalid = true;
+				continue;
+			}
+			foreach ( explode( ',', $raw ) as $entry ) {
+				$entry = trim( $entry );
+				if ( '' === $entry ) { continue; }
+				if ( 'scanner_skip_extensions' === $key ) {
+					$entry = strtolower( ltrim( $entry, '.' ) );
+					if ( ! in_array( $entry, $allowed, true ) ) { $invalid = true; continue; }
+					$extensions[] = $entry;
+				} else {
+					$entry = rtrim( $entry, '/' );
+					// Exact, root-relative paths or single names; no globs or traversal.
+					if ( ! preg_match( '#^[a-zA-Z0-9_.-][a-zA-Z0-9_. /-]*$#D', $entry ) || preg_match( '#(?:^|/)(?:\.{1,2})(?:/|$)|//#', $entry ) || self::protected_exclusion_directory( $entry ) ) {
+						$invalid = true;
+						continue;
+					}
+					$directories[] = $entry;
+				}
+			}
+		}
+		return array( 'enabled' => ! empty( $settings['scanner_exclusions_enabled'] ) && in_array( $settings['scanner_exclusions_enabled'], array( true, 1, '1' ), true ), 'extensions' => array_values( array_unique( $extensions ) ), 'directories' => array_values( array_unique( $directories ) ), 'invalid' => $invalid );
+	}
+
+	private static function protected_exclusion_directory( string $relative ): bool {
+		if ( in_array( strtolower( $relative ), array( '', 'wp-admin', 'wp-content', 'wp-includes' ), true ) ) { return true; }
+		// Respect a relocated content root (including its ancestors inside WordPress).
+		if ( defined( 'WP_CONTENT_DIR' ) && self::path_inside_root( WP_CONTENT_DIR ) ) {
+			$content_root = self::relative_path( WP_CONTENT_DIR );
+			if ( $relative === $content_root || 0 === strpos( $content_root, $relative . '/' ) ) { return true; }
+		}
+		return false;
+	}
+
+	private static function excluded_directory( string $relative, array $context ): bool {
+		$policy = $context['scan_exclusions'] ?? array();
+		if ( empty( $policy['enabled'] ) || self::protected_exclusion_directory( $relative ) || ! empty( self::sc_persistence_directory_rules( strtolower( $relative ) ) ) ) { return false; }
+		// Check ancestors too: a Custom Scan can start below a configured exclusion.
+		foreach ( (array) ( $policy['directories'] ?? array() ) as $entry ) {
+			$path = $relative;
+			while ( '' !== $path && '.' !== $path ) {
+				if ( ! self::protected_exclusion_directory( $path ) && empty( self::sc_persistence_directory_rules( strtolower( $path ) ) ) && ( false === strpos( $entry, '/' ) ? basename( $path ) === $entry : $path === $entry ) ) { return true; }
+				$path = dirname( $path );
+			}
+		}
+		return false;
+	}
+
+	private static function excluded_file( string $absolute, string $relative, int $size, array $context ): bool {
+		$policy = $context['scan_exclusions'] ?? array();
+		$extension = strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) );
+		if ( empty( $policy['enabled'] ) || ! in_array( $extension, (array) ( $policy['extensions'] ?? array() ), true ) ) { return false; }
+		if ( self::is_sc_persistence_candidate_path( $relative ) || preg_match( '/\.(?:php[0-9]*|phtml|pht|phar|phps|inc|cgi|pl|py|sh|asp|aspx|jsp|exe|so|htaccess|ini)(?:\.|$)/i', basename( $relative ) ) ) { return false; }
+		if ( ! self::hidden_php_target( $relative ) ) { return true; }
+		// For supported images/PDFs, skip only after a bounded full-byte PHP check
+		// and a matching file header. Uncertain files retain the normal scan path.
+		$limit = max( MB_IN_BYTES, (int) ( $context['max_bytes'] ?? 5 * MB_IN_BYTES ) );
+		if ( $size <= 0 || $size > $limit ) { return false; }
+		$content = @file_get_contents( $absolute, false, null, 0, $size + 1 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( ! is_string( $content ) || strlen( $content ) !== $size || false !== strpos( $content, '<?' ) ) { return false; }
+		if ( 'pdf' === $extension ) { return 0 === strpos( $content, '%PDF-' ); }
+		if ( ! function_exists( 'getimagesizefromstring' ) ) { return false; }
+		$info = @getimagesizefromstring( $content ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$types = array( 'jpg' => IMAGETYPE_JPEG, 'jpeg' => IMAGETYPE_JPEG, 'png' => IMAGETYPE_PNG, 'gif' => IMAGETYPE_GIF, 'webp' => IMAGETYPE_WEBP, 'bmp' => IMAGETYPE_BMP, 'ico' => IMAGETYPE_ICO );
+		return is_array( $info ) && isset( $types[ $extension ] ) && ( $info[2] ?? 0 ) === $types[ $extension ];
+	}
+
 
 	/** @return array<string,mixed> */
 	public static function start( string $type, int $user_id, string $trigger = 'manual', bool $database_scan = false, string $custom_scope = '' ): array {
@@ -23,7 +101,7 @@ final class WPGUARD_Scanner {
 		$type = in_array( $type, array( 'quick', 'full', 'database', 'custom' ), true ) ? $type : 'quick';
 		$database_only = 'database' === $type;
 		// A database-only run cannot be turned into a file scan by an unchecked checkbox or an AJAX caller.
-		$database_scan = $database_only || ( 'custom' !== $type && $database_scan );
+		$database_scan = $database_only || $database_scan;
 		$trigger = 'automatic' === $trigger ? 'automatic' : 'manual';
 
 		$running = $wpdb->get_row( $wpdb->prepare( "SELECT id, scan_type, status, stage, total_files, processed_files, findings_count, critical_count, high_count, suspicious_count, low_count, vulnerability_count, vuln_critical_count, vuln_high_count, vuln_medium_count, vuln_low_count, outdated_count, vulnerability_db_advisories, vulnerability_db_generated, current_file, context, error_message, started_by, started_at, finished_at FROM %i WHERE status = 'running' ORDER BY id DESC LIMIT 1", self::scans_table() ) );
@@ -46,10 +124,16 @@ final class WPGUARD_Scanner {
 		if ( 'custom' === $type ) {
 			$custom_roots = self::custom_scan_roots( $custom_scope, $root );
 			if ( empty( $custom_roots ) ) {
-				return array( 'error' => __( 'Select Plugins, Themes or Uploads. All selected directories must be readable, non-symlink directories inside the WordPress installation.', 'hard-guard-security' ) );
+				return array( 'error' => __( 'Select at least one scan directory. All selected directories must be readable, non-symlink directories inside the WordPress installation.', 'hard-guard-security' ) );
 			}
 		}
+		$exclusions = self::sanitize_scan_exclusions( $settings );
+		if ( $database_only ) { $exclusions['enabled'] = false; }
+		unset( $exclusions['invalid'] );
 		$context  = array(
+			'scan_exclusions'       => $exclusions,
+			'files_skipped'         => 0,
+			'directories_skipped'   => 0,
 			'custom_scope'          => 'custom' === $type ? $custom_scope : '',
 			'custom_roots'          => $custom_roots,
 			'engine_version'        => 2,
@@ -241,6 +325,11 @@ final class WPGUARD_Scanner {
 			'progress'         => max( 0, min( 100, $progress ) ),
 			'total_files'      => $total,
 			'processed_files'  => $processed,
+			'exclusions_enabled' => ! empty( $context['scan_exclusions']['enabled'] ),
+			'excluded_extensions' => ! empty( $context['scan_exclusions']['enabled'] ) ? (array) ( $context['scan_exclusions']['extensions'] ?? array() ) : array(),
+			'excluded_directories' => ! empty( $context['scan_exclusions']['enabled'] ) ? (array) ( $context['scan_exclusions']['directories'] ?? array() ) : array(),
+			'files_skipped' => (int) ( $context['files_skipped'] ?? 0 ),
+			'directories_skipped' => (int) ( $context['directories_skipped'] ?? 0 ),
 			'findings_count'   => (int) $scan->findings_count,
 			'file_severity_counts' => $file_severity_counts,
 			'critical_count'   => (int) $scan->critical_count,
@@ -552,16 +641,20 @@ final class WPGUARD_Scanner {
 
 	/** @return array<string,mixed> */
 	public static function quarantine_finding( int $finding_id, int $user_id ): array {
+		if ( ! self::quarantine_allowed() || $user_id !== get_current_user_id() ) {
+			return array( 'error' => __( 'Quarantine file modifications are not permitted by the current WordPress security policy or user permissions.', 'hard-guard-security' ) );
+		}
+		if ( ! WPGUARD_Auth_Guard::lock_filesystem() ) { return array( 'error' => __( 'Another file operation is running. Try again.', 'hard-guard-security' ) ); }
 		global $wpdb;
 		$finding = $wpdb->get_row( $wpdb->prepare( 'SELECT id, scan_id, severity, score, relative_path, path_hash, file_hash, file_size, modified_at, line_number, rules, excerpt, checksum_status, status, created_at FROM %i WHERE id = %d', self::findings_table(), $finding_id ) );
 		if ( ! $finding || 'open' !== (string) $finding->status ) {
 			return array( 'error' => __( 'This finding cannot be quarantined.', 'hard-guard-security' ) );
 		}
-		$absolute = self::absolute_path( (string) $finding->relative_path );
+		$absolute = self::quarantine_target( (string) $finding->relative_path );
 		if ( ! self::safe_existing_file( $absolute ) ) {
 			return array( 'error' => __( 'The file is missing, unreadable, outside WordPress, or is a symbolic link.', 'hard-guard-security' ) );
 		}
-		if ( self::protected_from_quarantine( $absolute ) ) {
+		if ( self::protected_from_quarantine( $absolute ) || self::is_quarantine_path( (string) $finding->relative_path ) ) {
 			return array( 'error' => __( 'Hard Guard Security refuses to quarantine this critical bootstrap/configuration file or its own active files.', 'hard-guard-security' ) );
 		}
 		$directory = self::quarantine_directory();
@@ -570,19 +663,16 @@ final class WPGUARD_Scanner {
 		}
 		$stored_name = wp_generate_uuid4() . '.quarantine';
 		$stored_path = trailingslashit( $directory ) . $stored_name;
-		$hash        = @hash_file( 'sha256', $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		$mode        = @fileperms( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		$metadata    = array(
-			'original_mode'  => false === $mode ? null : ( $mode & 0777 ),
-			'original_mtime' => @filemtime( $absolute ), // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		);
-
-		$filesystem = WPGUARD_Filesystem::instance();
-		$moved = $filesystem->move( $absolute, $stored_path, false );
-		if ( ! $moved ) {
-			return array( 'error' => __( 'The hosting filesystem did not allow Hard Guard Security to move this file.', 'hard-guard-security' ) );
+		$hash = (string) $finding->file_hash;
+		$stat = self::quarantine_file_stat( $absolute );
+		if ( ! $stat || $stat['size'] > 104857600 || ! preg_match( '/^[a-f0-9]{64}$/D', $hash ) || ! hash_equals( $hash, (string) @hash_file( 'sha256', $absolute ) ) ) {
+			return array( 'error' => __( 'File changed since scanning or has no verified SHA-256. Scan again.', 'hard-guard-security' ) );
 		}
-		$filesystem->chmod( $stored_path, 0600 );
+		$metadata = array( 'original_mode' => $stat['mode'] & 0777, 'original_mtime' => $stat['mtime'], 'original_uid' => $stat['uid'], 'original_gid' => $stat['gid'] );
+		$copy = self::quarantine_copy( $absolute, $stored_path, $hash, $stat, 0600 );
+		if ( ! $copy ) {
+			return array( 'error' => __( 'Could not create and verify a private quarantine copy. The original was not removed.', 'hard-guard-security' ) );
+		}
 		$wpdb->insert(
 			self::quarantine_table(),
 			array(
@@ -591,7 +681,7 @@ final class WPGUARD_Scanner {
 				'original_path'  => (string) $finding->relative_path,
 				'stored_path'    => $stored_path,
 				'file_hash'      => is_string( $hash ) ? $hash : '',
-				'file_size'      => (int) $finding->file_size,
+				'file_size'      => (int) $stat['size'],
 				'metadata'       => wp_json_encode( $metadata ),
 				'quarantined_by' => $user_id,
 				'quarantined_at' => current_time( 'mysql', true ),
@@ -602,9 +692,13 @@ final class WPGUARD_Scanner {
 		);
 		$quarantine_id = (int) $wpdb->insert_id;
 		if ( $quarantine_id <= 0 ) {
-			$filesystem->move( $stored_path, $absolute, false );
+			self::quarantine_unlink( $stored_path, $copy, $hash );
 			return array( 'error' => __( 'The file was not quarantined because Hard Guard Security could not record the operation in the database.', 'hard-guard-security' ) );
 		}
+		if ( ! self::quarantine_unlink( $absolute, $stat, $hash ) ) {
+			return array( 'error' => __( 'A verified quarantine copy was retained, but the original could not be safely removed. Review both files using hosting tools.', 'hard-guard-security' ) );
+		}
+		if ( function_exists( 'opcache_invalidate' ) ) { @opcache_invalidate( $absolute, true ); }
 		$wpdb->update( self::findings_table(), array( 'status' => 'quarantined' ), array( 'id' => $finding_id ) );
 		self::refresh_open_finding_counts( (int) $finding->scan_id );
 		WPGUARD_Logger::log( 'scanner_file_quarantined', WPGUARD_IP::client_ip(), wp_get_current_user()->user_login, __( 'A suspicious file was moved to quarantine.', 'hard-guard-security' ), array( 'finding_id' => $finding_id, 'path' => (string) $finding->relative_path ), false );
@@ -613,33 +707,41 @@ final class WPGUARD_Scanner {
 
 	/** @return array<string,mixed> */
 	public static function restore_quarantine( int $quarantine_id, int $user_id ): array {
+		if ( ! self::quarantine_allowed() || $user_id !== get_current_user_id() ) {
+			return array( 'error' => __( 'Quarantine file modifications are not permitted by the current WordPress security policy or user permissions.', 'hard-guard-security' ) );
+		}
+		if ( ! WPGUARD_Auth_Guard::lock_filesystem() ) { return array( 'error' => __( 'Another file operation is running. Try again.', 'hard-guard-security' ) ); }
 		global $wpdb;
 		$row = $wpdb->get_row( $wpdb->prepare( 'SELECT id, finding_id, scan_id, original_path, stored_path, file_hash, file_size, metadata, quarantined_by, quarantined_at, restored_by, restored_at, status FROM %i WHERE id = %d', self::quarantine_table(), $quarantine_id ) );
-		$filesystem = WPGUARD_Filesystem::instance();
-		if ( ! $row || 'quarantined' !== (string) $row->status || ! $filesystem->is_file( (string) $row->stored_path ) ) {
+		if ( ! $row || 'quarantined' !== (string) $row->status ) {
 			return array( 'error' => __( 'The quarantined file is unavailable.', 'hard-guard-security' ) );
 		}
-		$destination = self::absolute_path( (string) $row->original_path );
-		if ( ! self::path_inside_root( $destination ) || $filesystem->exists( $destination ) ) {
-			return array( 'error' => __( 'The original path is unsafe or already contains another file. Hard Guard Security will not overwrite it.', 'hard-guard-security' ) );
+		$stored = (string) $row->stored_path;
+		$hash = (string) $row->file_hash;
+		$stat = self::valid_quarantine_storage( $stored ) ? self::quarantine_file_stat( $stored ) : false;
+		if ( ! $stat || $stat['size'] > 104857600 || ! preg_match( '/^[a-f0-9]{64}$/D', $hash ) || ! hash_equals( $hash, (string) @hash_file( 'sha256', $stored ) ) ) {
+			return array( 'error' => __( 'Quarantine source is unsafe, public, missing, or has a different SHA-256. Use hosting tools to review legacy files; automatic restore was refused.', 'hard-guard-security' ) );
 		}
-		$parent = dirname( $destination );
-		if ( ! $filesystem->is_dir( $parent ) || ! $filesystem->is_writable( $parent ) ) {
-			return array( 'error' => __( 'The original directory is not writable.', 'hard-guard-security' ) );
-		}
-		$moved = $filesystem->move( (string) $row->stored_path, $destination, false );
-		if ( ! $moved ) {
-			return array( 'error' => __( 'The hosting filesystem did not allow Hard Guard Security to restore this file.', 'hard-guard-security' ) );
+		$destination = self::quarantine_target( (string) $row->original_path );
+		if ( '' === $destination || self::protected_from_quarantine( $destination ) || self::is_quarantine_path( (string) $row->original_path ) || file_exists( $destination ) || is_link( $destination ) || ! is_writable( dirname( $destination ) ) ) {
+			return array( 'error' => __( 'The original path is unsafe, not writable or already occupied. No file will be overwritten.', 'hard-guard-security' ) );
 		}
 		$metadata = json_decode( (string) $row->metadata, true );
-		if ( is_array( $metadata ) && isset( $metadata['original_mode'] ) && is_int( $metadata['original_mode'] ) ) {
-			$filesystem->chmod( $destination, $metadata['original_mode'] );
+		$mode = is_array( $metadata ) && isset( $metadata['original_mode'] ) && is_int( $metadata['original_mode'] ) ? $metadata['original_mode'] & 0777 : 0600;
+		$copy = self::quarantine_copy( $stored, $destination, $hash, $stat, $mode, is_array( $metadata ) ? $metadata : array() );
+		if ( ! $copy ) {
+			return array( 'error' => __( 'Restoration failed verification. The quarantine copy was retained.', 'hard-guard-security' ) );
 		}
-		$wpdb->update( self::quarantine_table(), array( 'status' => 'restored', 'restored_by' => $user_id, 'restored_at' => current_time( 'mysql', true ) ), array( 'id' => $quarantine_id ) );
+		if ( false === $wpdb->update( self::quarantine_table(), array( 'status' => 'restored', 'restored_by' => $user_id, 'restored_at' => current_time( 'mysql', true ) ), array( 'id' => $quarantine_id ) ) ) {
+			self::quarantine_unlink( $destination, $copy, $hash );
+			return array( 'error' => __( 'Could not record restoration. The quarantine copy was retained; check the destination.', 'hard-guard-security' ) );
+		}
+		$removed = self::quarantine_unlink( $stored, $stat, $hash );
+		if ( function_exists( 'opcache_invalidate' ) ) { @opcache_invalidate( $destination, true ); }
 		$wpdb->update( self::findings_table(), array( 'status' => 'restored' ), array( 'id' => (int) $row->finding_id ) );
 		self::refresh_open_finding_counts( (int) $row->scan_id );
 		WPGUARD_Logger::log( 'scanner_file_restored', WPGUARD_IP::client_ip(), wp_get_current_user()->user_login, __( 'A file was restored from quarantine.', 'hard-guard-security' ), array( 'quarantine_id' => $quarantine_id, 'path' => (string) $row->original_path ), false );
-		return array( 'success' => true );
+		return $removed ? array( 'success' => true ) : array( 'error' => __( 'The file was restored and verified, but the private quarantine copy could not be removed. Review it using hosting tools.', 'hard-guard-security' ) );
 	}
 
 	/** @return object[] */
@@ -772,6 +874,11 @@ final class WPGUARD_Scanner {
 				continue;
 			}
 
+			if ( self::excluded_directory( $current, $context ) ) {
+				$context['directories_skipped'] = (int) ( $context['directories_skipped'] ?? 0 ) + 1;
+				++$context['directories_processed'];
+				continue;
+			}
 			$items = @scandir( $directory ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			if ( ! is_array( $items ) ) {
 				++$context['directories_processed'];
@@ -825,6 +932,10 @@ final class WPGUARD_Scanner {
 				$size = @filesize( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				$mtime = @filemtime( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				if ( ! self::should_queue_actual( $relative, (string) $scan->scan_type, false === $size ? 0 : (int) $size, false === $mtime ? 0 : (int) $mtime, $context ) ) {
+					continue;
+				}
+				if ( self::excluded_file( $absolute, $relative, false === $size ? 0 : (int) $size, $context ) ) {
+					$context['files_skipped'] = (int) ( $context['files_skipped'] ?? 0 ) + 1;
 					continue;
 				}
 				$file_rows[] = array(
@@ -984,6 +1095,11 @@ final class WPGUARD_Scanner {
 		$relative = self::clean_relative( $relative_path );
 		$code = (string) ( $rules[0]['code'] ?? '' );
 		if ( 'php_in_uploads' === $code ) {
+			// A complete, inert directory index is not a malware finding. Other
+			// content/location indicators above must still be retained.
+			if ( 'index.php' === basename( $relative ) && self::is_upload_path( strtolower( $relative ) ) && self::is_safe_directory_index( $content ) ) {
+				return array();
+			}
 			$uploads = wp_get_upload_dir();
 			$base = empty( $uploads['basedir'] ) ? '' : self::relative_path( (string) $uploads['basedir'] );
 			if ( '' === $base || self::is_absolute_filesystem_path( $base ) || dirname( $relative ) !== trailingslashit( $base ) . 'sucuri' ) {
@@ -1022,6 +1138,23 @@ final class WPGUARD_Scanner {
 			) );
 		}
 		return $rules;
+	}
+
+	/** Match only complete known harmless directory-index contents, never a prefix. */
+	private static function is_safe_directory_index( string $content ): bool {
+		if ( strlen( $content ) > 512 ) {
+			return false;
+		}
+		// Accept common line endings and trailing ASCII whitespace only. Do not
+		// strip PHP tags, arbitrary comments, binary bytes or executable statements.
+		$normalised = rtrim( str_replace( "\r\n", "\n", $content ), " \t\r\n" );
+		return in_array( $normalised, array(
+			'',
+			'<?php',
+			"<?php\n// Silence is golden.",
+			'<?php // Silence is golden.',
+			"<?php\nheader( \$_SERVER['SERVER_PROTOCOL'] . ' 404 Not Found' );\nheader( 'Status: 404 Not Found' );",
+		), true );
 	}
 
 	/** Recognize only the complete, inert retired header-file marker. */
@@ -1875,6 +2008,12 @@ final class WPGUARD_Scanner {
 				return __( 'Executable PHP-like file in the uploads directory.', 'hard-guard-security' );
 			case 'double_extension':
 				return __( 'File uses a media/document extension followed by an executable PHP extension.', 'hard-guard-security' );
+			case 'php_remote_payload_write':
+				return __( 'Request-controlled remote data is downloaded directly into an executable PHP file.', 'hard-guard-security' );
+			case 'php_obfuscated_decoder_execution':
+				return __( 'PHP dynamically executes data processed by statically resolved decoder aliases.', 'hard-guard-security' );
+			case 'htaccess_malicious_script_whitelist':
+				return __( '.htaccess denies broad script access but publicly grants access to a list of unusual PHP filenames.', 'hard-guard-security' );
 			case 'decoder_execution_chain':
 				return __( 'Decoded or decompressed data is passed directly to eval() or assert().', 'hard-guard-security' );
 			case 'indirect_decoder_execution':
@@ -1996,6 +2135,9 @@ final class WPGUARD_Scanner {
 			'context_static_security_headers',
 			'php_in_uploads',
 			'double_extension',
+			'php_remote_payload_write',
+			'php_obfuscated_decoder_execution',
+			'htaccess_malicious_script_whitelist',
 			'decoder_execution_chain',
 			'indirect_decoder_execution',
 			'request_command_execution',
@@ -2052,6 +2194,9 @@ final class WPGUARD_Scanner {
 			'Recognized static security-header configuration associated with Really Simple Security; no other scanner indicators detected. Review header values separately.',
 			'Executable PHP-like file in the uploads directory.',
 			'File uses a media/document extension followed by an executable PHP extension.',
+			'Request-controlled remote data is downloaded directly into an executable PHP file.',
+			'PHP dynamically executes data processed by statically resolved decoder aliases.',
+			'.htaccess denies broad script access but publicly grants access to a list of unusual PHP filenames.',
 			'Decoded or decompressed data is passed directly to eval() or assert().',
 			'Decoded or decompressed data is stored and then executed dynamically.',
 			'Operating-system command execution appears to use request-controlled data.',
@@ -2212,7 +2357,7 @@ final class WPGUARD_Scanner {
 		if ( ! $scan || 'running' !== (string) $scan->status ) {
 			return;
 		}
-		if ( 'custom' !== (string) $scan->scan_type ) {
+		if ( 'custom' !== (string) $scan->scan_type || ! empty( self::decode_context( $scan )['database_scan']['enabled'] ) ) {
 			WPGUARD_Database_Scanner::audit_security_posture( $scan_id );
 		}
 		$wpdb->update( self::scans_table(), array( 'status' => 'completed', 'stage' => 'completed', 'processed_files' => (int) $scan->total_files, 'current_file' => '', 'finished_at' => current_time( 'mysql', true ) ), array( 'id' => $scan_id ) );
@@ -2419,22 +2564,41 @@ final class WPGUARD_Scanner {
 		);
 	}
 
-	/** @return array<int,array<string,string>> */
+	/** Parse the fixed set of scope identifiers, including legacy combinations. */
+	private static function custom_scope_parts( string $scope ): array {
+		$allowed = array( 'plugins', 'themes', 'uploads', 'wp-admin', 'wp-content', 'wp-includes' );
+		$parts = explode( '_', $scope );
+		if ( array_diff( $parts, $allowed ) || count( $parts ) !== count( array_unique( $parts ) ) ) {
+			return array();
+		}
+		return array_values( array_intersect( $allowed, $parts ) );
+	}
+
 	/** Resolve only administrator-selected, WordPress-defined directory groups. */
 	private static function custom_scan_roots( string $scope, string $root ): array {
-		if ( ! in_array( $scope, array( 'plugins', 'themes', 'uploads', 'plugins_themes', 'plugins_uploads', 'themes_uploads', 'plugins_themes_uploads' ), true ) ) {
+		$parts = self::custom_scope_parts( $scope );
+		if ( empty( $parts ) ) {
 			return array();
 		}
 		$directories = array();
-		if ( in_array( 'plugins', explode( '_', $scope ), true ) ) {
+		if ( in_array( 'plugins', $parts, true ) ) {
 			$directories[] = WP_PLUGIN_DIR;
 		}
-		if ( in_array( 'themes', explode( '_', $scope ), true ) ) {
+		if ( in_array( 'themes', $parts, true ) ) {
 			global $wp_theme_directories;
 			$directories = array_merge( $directories, ! empty( $wp_theme_directories ) && is_array( $wp_theme_directories ) ? $wp_theme_directories : array( get_theme_root() ) );
 		}
-		if ( in_array( 'uploads', explode( '_', $scope ), true ) ) {
+		if ( in_array( 'uploads', $parts, true ) ) {
 			$directories[] = WPGUARD_Filesystem::uploads_root_dir();
+		}
+		if ( in_array( 'wp-admin', $parts, true ) ) {
+			$directories[] = $root . '/wp-admin';
+		}
+		if ( in_array( 'wp-content', $parts, true ) ) {
+			$directories[] = WP_CONTENT_DIR;
+		}
+		if ( in_array( 'wp-includes', $parts, true ) ) {
+			$directories[] = $root . '/' . WPINC;
 		}
 		$roots = array();
 		foreach ( $directories as $directory ) {
@@ -2444,7 +2608,16 @@ final class WPGUARD_Scanner {
 			}
 			$roots[] = $directory;
 		}
-		return array_values( array_unique( $roots ) );
+		// Validate every selected directory first, then avoid traversing nested roots twice.
+		$roots = array_values( array_unique( $roots ) );
+		return array_values( array_filter( $roots, static function ( $directory ) use ( $roots ) {
+			foreach ( $roots as $parent ) {
+				if ( $parent !== $directory && 0 === strpos( $directory, $parent . '/' ) ) {
+					return false;
+				}
+			}
+			return true;
+		} ) );
 	}
 
 	/** Refuse symlinks (including intermediate components), traversal and external paths. */
@@ -2685,7 +2858,21 @@ final class WPGUARD_Scanner {
 			'plugins_themes_uploads' => __( 'Plugins, Themes and Uploads', 'hard-guard-security' ),
 		);
 		$scope = (string) ( $context['custom_scope'] ?? '' );
-		return isset( $scopes[ $scope ] ) ? $label . ' — ' . $scopes[ $scope ] : $label;
+		if ( isset( $scopes[ $scope ] ) ) {
+			$label .= ' — ' . $scopes[ $scope ];
+		} else {
+			$names = array();
+			foreach ( self::custom_scope_parts( $scope ) as $part ) {
+				$names[] = $scopes[ $part ] ?? $part;
+			}
+			if ( ! empty( $names ) ) {
+				$label .= ' — ' . implode( ', ', $names );
+			}
+		}
+		if ( ! empty( $context['database_scan']['enabled'] ) ) {
+			$label .= ' + ' . __( 'Database Scan', 'hard-guard-security' );
+		}
+		return $label;
 	}
 
 	public static function scan_type_label( string $type ): string {
@@ -2767,9 +2954,80 @@ final class WPGUARD_Scanner {
 		return $path === rtrim( $root, '/' ) || 0 === strpos( $path . '/', $root );
 	}
 
+	public static function quarantine_allowed(): bool {
+		return current_user_can( 'manage_options' ) && current_user_can( 'update_plugins' ) && current_user_can( 'update_core' )
+			&& ( ! is_multisite() || ( is_main_site() && is_super_admin() ) )
+			&& wp_is_file_mod_allowed( 'wpguard_quarantine' ) && ( ! defined( 'FS_METHOD' ) || 'direct' === FS_METHOD );
+	}
+
+	private static function quarantine_target( string $relative ): string {
+		if ( '' === $relative || strlen( $relative ) > 1024 || preg_match( '/[\\\\:\x00-\x1f\x7f]/', $relative ) || preg_match( '#(?:^|/)(?:\.{1,2})?(?:/|$)#', $relative ) ) { return ''; }
+		$root_path = WPGUARD_Filesystem::wordpress_root_dir();
+		$root = '' !== $root_path ? realpath( $root_path ) : false;
+		if ( false === $root ) { return ''; }
+		$target = self::normalise( $root ) . '/' . $relative;
+		clearstatcache( true );
+		return self::canonical_parent( $target ) && ! is_link( $target ) && ( ! file_exists( $target ) || is_file( $target ) ) ? $target : '';
+	}
+
+	private static function canonical_parent( string $path ): bool {
+		if ( '' === $path ) { return false; }
+		clearstatcache( true );
+		$parent = realpath( dirname( $path ) );
+		return false !== $parent && self::normalise( $parent ) === self::normalise( dirname( $path ) );
+	}
+
+	private static function quarantine_file_stat( string $path ) {
+		if ( ! self::canonical_parent( $path ) ) { return false; }
+		$st = @lstat( $path );
+		return is_array( $st ) && ( $st['mode'] & 0170000 ) === 0100000 && 1 === $st['nlink'] && ( $st['mode'] & 07000 ) === 0 ? $st : false;
+	}
+
+	private static function quarantine_same( $a, $b ): bool {
+		return is_array( $a ) && is_array( $b ) && $a['dev'] === $b['dev'] && $a['ino'] === $b['ino'] && $a['nlink'] === $b['nlink'] && $a['uid'] === $b['uid'] && $a['gid'] === $b['gid'] && $a['mode'] === $b['mode'];
+	}
+
 	private static function safe_existing_file( string $absolute ): bool {
-		$real = realpath( $absolute );
-		return false !== $real && self::path_inside_root( $real ) && is_file( $real ) && ! is_link( $absolute ) && is_readable( $real );
+		return '' !== $absolute && self::quarantine_file_stat( $absolute ) && is_readable( $absolute );
+	}
+
+	/** Exclusive creation with bounded streaming; never overwrites an existing file. */
+	private static function quarantine_copy( string $source, string $target, string $hash, array $stat, int $mode, array $metadata = array() ) {
+		if ( $stat['size'] > 104857600 || ! self::canonical_parent( $target ) || ! self::quarantine_same( $stat, self::quarantine_file_stat( $source ) ) ) { return false; }
+		$parent_stat = @stat( dirname( $target ) );
+		$in = @fopen( $source, 'rb' );
+		if ( false === $in ) { return false; }
+		$out = false; $created = false; $ok = false;
+		try {
+			if ( ! @flock( $in, LOCK_SH | LOCK_NB ) || ! self::quarantine_same( $stat, fstat( $in ) ) || ! self::quarantine_same( $stat, self::quarantine_file_stat( $source ) ) ) { return false; }
+			if ( ! self::canonical_parent( $target ) || ! self::quarantine_same( $parent_stat, @stat( dirname( $target ) ) ) ) { return false; }
+			$old = umask( 0077 );
+			try { $out = @fopen( $target, 'x+b' ); } finally { umask( $old ); }
+			if ( false === $out ) { return false; }
+			$created = fstat( $out );
+			if ( ! self::quarantine_same( $created, self::quarantine_file_stat( $target ) ) || ! self::quarantine_same( $parent_stat, @stat( dirname( $target ) ) ) ) { return false; }
+			if ( @stream_copy_to_stream( $in, $out, 104857601 ) !== $stat['size'] || ! @fflush( $out ) || ! @rewind( $out ) ) { return false; }
+			$ctx = hash_init( 'sha256' ); hash_update_stream( $ctx, $out );
+			if ( ! hash_equals( $hash, hash_final( $ctx ) ) || ! self::quarantine_same( $stat, self::quarantine_file_stat( $source ) ) || ! self::quarantine_same( $created, self::quarantine_file_stat( $target ) ) ) { return false; }
+			if ( isset( $metadata['original_uid'] ) && (int) $metadata['original_uid'] !== $created['uid'] && function_exists( 'chown' ) ) { @chown( $target, (int) $metadata['original_uid'] ); }
+			if ( isset( $metadata['original_gid'] ) && (int) $metadata['original_gid'] !== $created['gid'] && function_exists( 'chgrp' ) ) { @chgrp( $target, (int) $metadata['original_gid'] ); }
+			if ( ! @chmod( $target, $mode & 0777 ) ) { return false; }
+			$final = self::quarantine_file_stat( $target );
+			if ( ! self::quarantine_same( fstat( $out ), $final ) || ! hash_equals( $hash, (string) @hash_file( 'sha256', $target ) ) || ( $final['mode'] & 0777 ) !== $mode || ( isset( $metadata['original_uid'] ) && (int) $metadata['original_uid'] !== $final['uid'] ) || ( isset( $metadata['original_gid'] ) && (int) $metadata['original_gid'] !== $final['gid'] ) ) { return false; }
+			$ok = true; return $final;
+		} finally {
+			if ( is_resource( $out ) ) {
+				$opened = fstat( $out ); fclose( $out );
+				if ( ! $ok && self::quarantine_same( $opened, self::quarantine_file_stat( $target ) ) ) { @unlink( $target ); }
+			}
+			fclose( $in );
+		}
+	}
+
+	private static function quarantine_unlink( string $path, array $stat, string $hash ): bool {
+		if ( ! self::canonical_parent( $path ) ) { return false; }
+		$parent = @stat( dirname( $path ) );
+		return self::quarantine_same( $stat, self::quarantine_file_stat( $path ) ) && hash_equals( $hash, (string) @hash_file( 'sha256', $path ) ) && self::quarantine_same( $parent, @stat( dirname( $path ) ) ) && self::quarantine_same( $stat, self::quarantine_file_stat( $path ) ) && @unlink( $path );
 	}
 
 	private static function protected_from_quarantine( string $absolute ): bool {
@@ -2782,60 +3040,47 @@ final class WPGUARD_Scanner {
 		return $relative === $wpguard || 0 === strpos( $relative, trailingslashit( $wpguard ) );
 	}
 
+	private static function quarantine_candidates(): array {
+		$root = WPGUARD_Filesystem::wordpress_root_dir();
+		$paths = array();
+		if ( defined( 'WPGUARD_QUARANTINE_DIR' ) && is_string( WPGUARD_QUARANTINE_DIR ) && self::is_absolute_filesystem_path( WPGUARD_QUARANTINE_DIR ) ) { $paths[] = self::normalise( WPGUARD_QUARANTINE_DIR ); }
+		if ( '' !== $root ) { $paths[] = self::normalise( dirname( untrailingslashit( $root ) ) . '/.wpguard-quarantine' ); }
+		return array_unique( $paths );
+	}
+
+	/** A path outside known public trees is required; HTTP aliases still require hosting configuration. */
+	private static function private_quarantine_directory( string $candidate ): bool {
+		if ( ! self::is_absolute_filesystem_path( $candidate ) || ! self::canonical_parent( $candidate ) || is_link( $candidate ) ) { return false; }
+		$public = array( WPGUARD_Filesystem::wordpress_root_dir(), WPGUARD_Filesystem::home_root_dir(), WPGUARD_Filesystem::uploads_root_dir(), defined( 'WP_CONTENT_DIR' ) ? WP_CONTENT_DIR : '' );
+		$doc = isset( $_SERVER['DOCUMENT_ROOT'] ) && is_string( $_SERVER['DOCUMENT_ROOT'] ) && '' !== $_SERVER['DOCUMENT_ROOT'] ? realpath( $_SERVER['DOCUMENT_ROOT'] ) : false;
+		$explicit = defined( 'WPGUARD_QUARANTINE_DIR' ) && is_string( WPGUARD_QUARANTINE_DIR ) && self::normalise( WPGUARD_QUARANTINE_DIR ) === $candidate;
+		if ( false === $doc && ! $explicit ) { return false; }
+		if ( false !== $doc ) { $public[] = $doc; }
+		foreach ( $public as $path ) {
+			if ( '' === $path ) { continue; }
+			$real = realpath( $path );
+			$root = self::normalise( false === $real ? $path : $real );
+			if ( '' === $root || $candidate === $root || 0 === strpos( $candidate . '/', $root . '/' ) || 0 === strpos( $root . '/', $candidate . '/' ) ) { return false; }
+		}
+		return true;
+	}
+
+	private static function valid_quarantine_storage( string $stored ): bool {
+		$dir = dirname( $stored );
+		if ( ! preg_match( '/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.quarantine$/iD', basename( $stored ) ) || ! in_array( $dir, self::quarantine_candidates(), true ) || ! self::private_quarantine_directory( $dir ) ) { return false; }
+		$st = @lstat( $dir );
+		return is_array( $st ) && ( $st['mode'] & 0170000 ) === 0040000 && ( $st['mode'] & 0077 ) === 0 && ( ! function_exists( 'posix_geteuid' ) || $st['uid'] === posix_geteuid() );
+	}
+
 	/** @return string|WP_Error */
 	private static function quarantine_directory() {
-		$wordpress_root = WPGUARD_Filesystem::wordpress_root_dir();
-		$root_parent    = '' === $wordpress_root ? '' : dirname( untrailingslashit( $wordpress_root ) );
-		$candidates  = array();
-
-		if ( defined( 'WPGUARD_QUARANTINE_DIR' ) && is_string( WPGUARD_QUARANTINE_DIR ) && self::is_absolute_filesystem_path( WPGUARD_QUARANTINE_DIR ) ) {
-			$candidates[] = self::normalise( WPGUARD_QUARANTINE_DIR );
+		foreach ( self::quarantine_candidates() as $candidate ) {
+			if ( ! self::private_quarantine_directory( $candidate ) ) { continue; }
+			if ( ! is_dir( $candidate ) && ! @mkdir( $candidate, 0700 ) ) { continue; }
+			if ( ! self::valid_quarantine_storage( $candidate . '/00000000-0000-0000-0000-000000000000.quarantine' ) || ! is_writable( $candidate ) ) { continue; }
+			return $candidate;
 		}
-		$filesystem = WPGUARD_Filesystem::instance();
-		if ( $filesystem->is_dir( $root_parent ) && $filesystem->is_writable( $root_parent ) ) {
-			$candidates[] = trailingslashit( $root_parent ) . '.wpguard-quarantine';
-		}
-
-		/*
-		 * A directory inside the public WordPress tree is a fallback only when
-		 * the detected server can enforce the generated deny file. Nginx and an
-		 * unknown server must use a private directory outside the WordPress core directory (or the
-		 * WPGUARD_QUARANTINE_DIR constant) because they do not honor .htaccess.
-		 */
-		$uploads_dir       = WPGUARD_Filesystem::uploads_root_dir();
-		$content_candidate = '' !== $uploads_dir
-			? trailingslashit( $uploads_dir ) . 'wpguard-quarantine'
-			: '';
-		$content_outside   = '' !== $content_candidate && ! self::path_inside_root( $content_candidate );
-		$server_family     = '';
-		if ( class_exists( 'WPGUARD_System_Tweaks' ) ) {
-			$server = WPGUARD_System_Tweaks::server();
-			$server_family = sanitize_key( (string) ( $server['family'] ?? '' ) );
-		} else {
-			$software = isset( $_SERVER['SERVER_SOFTWARE'] ) ? strtolower( sanitize_text_field( wp_unslash( $_SERVER['SERVER_SOFTWARE'] ) ) ) : '';
-			$server_family = false !== strpos( $software, 'litespeed' ) ? 'litespeed' : ( false !== strpos( $software, 'apache' ) ? 'apache' : ( false !== strpos( $software, 'iis' ) ? 'iis' : '' ) );
-		}
-		if ( '' !== $content_candidate && ( $content_outside || in_array( $server_family, array( 'apache', 'litespeed', 'iis' ), true ) ) ) {
-			$candidates[] = $content_candidate;
-		}
-
-		$candidates = array_values( array_unique( array_filter( array_map( array( __CLASS__, 'normalise' ), $candidates ) ) ) );
-		foreach ( $candidates as $candidate ) {
-			if ( self::path_inside_root( $candidate ) && ! in_array( $server_family, array( 'apache', 'litespeed', 'iis' ), true ) ) {
-				continue;
-			}
-			if ( ! is_dir( $candidate ) && ! wp_mkdir_p( $candidate ) ) {
-				continue;
-			}
-			if ( ! $filesystem->is_writable( $candidate ) ) {
-				continue;
-			}
-			$filesystem->put_contents( trailingslashit( $candidate ) . 'index.php', "<?php\nhttp_response_code(404);\nexit;\n", 0644 );
-			$filesystem->put_contents( trailingslashit( $candidate ) . '.htaccess', "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n", 0644 );
-			$filesystem->put_contents( trailingslashit( $candidate ) . 'web.config', "<?xml version=\"1.0\" encoding=\"UTF-8\"?><configuration><system.webServer><authorization><deny users=\"*\" /></authorization></system.webServer></configuration>", 0644 );
-			return self::normalise( $candidate );
-		}
-		return new WP_Error( 'wpguard_quarantine_unavailable', __( 'No safe writable quarantine directory is available. Configure WPGUARD_QUARANTINE_DIR to a private directory outside the public WordPress path.', 'hard-guard-security' ) );
+		return new WP_Error( 'wpguard_quarantine_unavailable', __( 'No private writable quarantine directory with owner-only permissions is available. Configure WPGUARD_QUARANTINE_DIR outside every public web directory with your hosting provider.', 'hard-guard-security' ) );
 	}
 
 	private static function is_quarantine_path( string $relative ): bool {

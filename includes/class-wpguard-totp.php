@@ -34,8 +34,7 @@ final class WPGUARD_TOTP {
 	}
 
 	public static function verify( string $secret, string $code, int $window = 1, ?int $timestamp = null ): ?int {
-		$code = preg_replace( '/\D+/', '', $code );
-		if ( ! is_string( $code ) || 6 !== strlen( $code ) ) {
+		if ( ! preg_match( '/^[0-9]{6}$/D', $code ) || ! preg_match( '/^[A-Z2-7]{26,103}$/Di', $secret ) || strlen( self::base32_decode( $secret ) ) < 16 ) {
 			return null;
 		}
 		$timestamp = null === $timestamp ? time() : $timestamp;
@@ -67,7 +66,7 @@ final class WPGUARD_TOTP {
 	private static function hotp( string $secret, int $counter, int $digits, string $algorithm ): string {
 		$key = self::base32_decode( $secret );
 		if ( '' === $key ) {
-			return str_repeat( '0', $digits );
+			return '';
 		}
 		$high = intdiv( $counter, 4294967296 );
 		$low = $counter % 4294967296;

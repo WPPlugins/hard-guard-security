@@ -402,8 +402,36 @@ final class WPGUARD_SSL_Diagnostics {
 		);
 	}
 
+	/** Only globally routable destinations; reject transitional IPv6 ranges as well. */
+	private static function public_tls_ip( string $ip ): bool {
+		if ( ! filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) ) { return false; }
+		$packed = inet_pton( $ip );
+		if ( false === $packed ) { return false; }
+		if ( 4 === strlen( $packed ) ) {
+			$a = ord( $packed[0] ); $b = ord( $packed[1] );
+			return $a > 0 && $a < 224 && ! ( 100 === $a && $b >= 64 && $b <= 127 ) && ! ( 192 === $a && 0 === $b ) && ! ( 198 === $a && in_array( $b, array( 18, 19 ), true ) ) && ! ( 192 === $a && 88 === $b && 99 === ord( $packed[2] ) ) && ! ( 198 === $a && 51 === $b && 100 === ord( $packed[2] ) ) && ! ( 203 === $a && 0 === $b && 113 === ord( $packed[2] ) );
+		}
+		return 16 === strlen( $packed ) && ( ord( $packed[0] ) & 0xe0 ) === 0x20 && substr( $packed, 0, 2 ) !== "\x20\x02" && ! ( substr( $packed, 0, 2 ) === "\x20\x01" && ord( $packed[2] ) <= 1 ) && substr( $packed, 0, 4 ) !== "\x20\x01\x0d\xb8" && ( ord( $packed[0] ) !== 0x3f || ( ord( $packed[1] ) & 0xf0 ) !== 0xf0 );
+	}
+
+	private static function resolve_tls_ip( string $host ): string {
+		$host = trim( $host, '[]' );
+		if ( filter_var( $host, FILTER_VALIDATE_IP ) ) { return self::public_tls_ip( $host ) ? $host : ''; }
+		if ( strlen( $host ) > 253 || ! preg_match( '/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iD', $host ) ) { return ''; }
+		$records = function_exists( 'dns_get_record' ) ? @dns_get_record( $host, DNS_A | DNS_AAAA ) : false;
+		$ips = array();
+		foreach ( is_array( $records ) ? $records : array() as $record ) { $ip = $record['ip'] ?? $record['ipv6'] ?? ''; if ( '' !== $ip ) { $ips[] = $ip; } }
+		if ( empty( $ips ) && function_exists( 'gethostbynamel' ) ) { $ips = (array) @gethostbynamel( $host ); }
+		if ( empty( $ips ) ) { return ''; }
+		foreach ( $ips as $ip ) { if ( ! is_string( $ip ) || ! self::public_tls_ip( $ip ) ) { return ''; } }
+		return reset( $ips );
+	}
+
 	/** @return resource|false */
 	private static function open_tls_socket( string $host, bool $verify, string &$error ) {
+		$ip = self::resolve_tls_ip( $host );
+		if ( '' === $ip ) { $error = __( 'TLS diagnostic refused a non-public or unresolved destination.', 'hard-guard-security' ); return false; }
+		$address = false !== strpos( $ip, ':' ) ? '[' . $ip . ']' : $ip;
 		$context = stream_context_create(
 			array(
 				'ssl' => array(
@@ -420,7 +448,7 @@ final class WPGUARD_SSL_Diagnostics {
 		);
 		$errno = 0;
 		$errstr = '';
-		$socket = @stream_socket_client( 'ssl://' . $host . ':443', $errno, $errstr, 10, STREAM_CLIENT_CONNECT, $context );
+		$socket = @stream_socket_client( 'ssl://' . $address . ':443', $errno, $errstr, 10, STREAM_CLIENT_CONNECT, $context );
 		$error = trim( $errstr . ( $errno ? ' (' . $errno . ')' : '' ) );
 		return $socket;
 	}

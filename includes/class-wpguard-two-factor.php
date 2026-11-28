@@ -15,6 +15,8 @@ final class WPGUARD_Two_Factor {
 	private const LAST_COUNTER_META = 'wpguard_2fa_last_counter';
 	private const GRACE_META = 'wpguard_2fa_grace_deadline';
 	private const NOTICE_PREFIX = 'wpguard_notice_';
+	private const ACTIVE_META = 'wpguard_2fa_active_challenge';
+	private const EPOCH_META = 'wpguard_2fa_epoch';
 	private const CHALLENGE_PREFIX = 'wpguard_2fa_challenge_';
 	private static ?self $instance = null;
 
@@ -28,7 +30,7 @@ final class WPGUARD_Two_Factor {
 	private function __construct() {}
 
 	public function hooks(): void {
-		add_filter( 'authenticate', array( $this, 'intercept_login' ), 99, 3 );
+		add_filter( 'authenticate', array( $this, 'intercept_login' ), PHP_INT_MAX, 3 );
 		add_action( 'login_form_wpguard_2fa', array( $this, 'render_challenge' ) );
 		add_action( 'admin_post_wpguard_save_2fa_policy', array( $this, 'save_policy' ) );
 		add_action( 'admin_post_wpguard_2fa_begin_email', array( $this, 'begin_email' ) );
@@ -47,11 +49,16 @@ final class WPGUARD_Two_Factor {
 	 *  @return WP_User|WP_Error|null
 	 */
 	public function intercept_login( $user, string $username, string $password ) {
-		if ( ! $user instanceof WP_User || ! $this->is_interactive_login() || ! $this->globally_enabled() ) {
+		if ( ! $user instanceof WP_User || ! $this->globally_enabled() || ( defined( 'WP_CLI' ) && WP_CLI ) ) {
 			return $user;
 		}
 
 		$method = self::user_method( $user->ID );
+		if ( 'off' !== $method || self::user_requires_2fa( $user ) ) {
+			if ( ! $this->is_interactive_login() ) { return new WP_Error( 'wpguard_2fa_required', __( 'This login channel does not support the required two-factor authentication. Sign in through the browser.', 'hard-guard-security' ) ); }
+			if ( ! WPGUARD_Auth_Guard::lock_user( $user->ID ) ) { return new WP_Error( 'wpguard_2fa_busy', __( 'Authentication is temporarily unavailable. Try again.', 'hard-guard-security' ) ); }
+			$method = self::user_method( $user->ID );
+		}
 		if ( 'off' === $method ) {
 			if ( ! self::user_requires_2fa( $user ) ) {
 				return $user;
@@ -67,8 +74,8 @@ final class WPGUARD_Two_Factor {
 			);
 		}
 
-		$method_available = ( 'email' === $method && WPGUARD_Settings::get( 'twofa_allow_email' ) && is_email( $user->user_email ) )
-			|| ( 'totp' === $method && WPGUARD_Settings::get( 'twofa_allow_totp' ) && '' !== $this->user_totp_secret( $user->ID ) );
+		$method_available = ( 'email' === $method && self::policy( 'twofa_allow_email' ) && is_email( $user->user_email ) )
+			|| ( 'totp' === $method && self::policy( 'twofa_allow_totp' ) && '' !== $this->user_totp_secret( $user->ID ) );
 		if ( ! $method_available ) {
 			if ( 0 === self::recovery_code_count( $user->ID ) ) {
 				WPGUARD_Logger::log( 'twofa_method_unavailable', WPGUARD_IP::client_ip(), $user->user_login, __( 'Login blocked because the configured two-factor method is unavailable and no recovery code remains.', 'hard-guard-security' ), array( 'configured_method' => $method, 'user_id' => $user->ID ) );
@@ -80,8 +87,9 @@ final class WPGUARD_Two_Factor {
 			$method = 'recovery';
 		}
 
-		$token = wp_generate_password( 64, false, false );
-		$ttl = max( 3, min( 15, (int) WPGUARD_Settings::get( 'twofa_code_ttl_minutes' ) ) ) * MINUTE_IN_SECONDS;
+		if ( ! WPGUARD_Auth_Guard::account_limit( 'challenge', $user->ID, 5, 600 ) ) { return new WP_Error( 'wpguard_2fa_limit', __( 'Too many authentication requests. Try again later.', 'hard-guard-security' ) ); }
+		$token = bin2hex( random_bytes( 32 ) );
+		$ttl = max( 3, min( 15, (int) self::policy( 'twofa_code_ttl_minutes' ) ) ) * MINUTE_IN_SECONDS;
 		$challenge = array(
 			'user_id'     => $user->ID,
 			'method'      => $method,
@@ -92,8 +100,10 @@ final class WPGUARD_Two_Factor {
 			'created_at'  => time(),
 			'login_name'  => $username,
 			'sent_at'     => 0,
+			'binding'     => $this->challenge_binding( $user ),
 		);
 
+		if ( '' === $challenge['binding'] ) { return new WP_Error( 'wpguard_2fa_changed', __( 'Account details changed or could not be verified. Sign in again.', 'hard-guard-security' ) ); }
 		if ( 'email' === $method ) {
 			$result = $this->attach_and_send_email_code( $challenge, $user );
 			if ( is_wp_error( $result ) ) {
@@ -108,20 +118,18 @@ final class WPGUARD_Two_Factor {
 			}
 		}
 
-		set_transient( self::challenge_key( $token ), $challenge, $ttl );
-		$url = add_query_arg(
-			array(
-				'action' => 'wpguard_2fa',
-				'token'  => rawurlencode( $token ),
-			),
-			wp_login_url()
-		);
+		if ( headers_sent() || ! WPGUARD_Auth_Guard::holds( $user->ID ) || ! $this->store_challenge( $token, $challenge ) || ! setcookie( self::cookie_name(), $token, array( 'expires' => time() + $ttl, 'path' => '/', 'secure' => is_ssl(), 'httponly' => true, 'samesite' => 'Lax' ) ) ) {
+			return new WP_Error( 'wpguard_2fa_store_failed', __( 'Could not start secure authentication. Try again.', 'hard-guard-security' ) );
+		}
+		$url = add_query_arg( 'action', 'wpguard_2fa', wp_login_url() );
 		wp_safe_redirect( $url );
 		exit;
 	}
 
 	public function render_challenge(): void {
-		$token = isset( $_REQUEST['token'] ) ? sanitize_text_field( wp_unslash( $_REQUEST['token'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		nocache_headers();
+		header( 'Referrer-Policy: no-referrer' );
+		$token = isset( $_COOKIE[ self::cookie_name() ] ) && is_string( $_COOKIE[ self::cookie_name() ] ) ? wp_unslash( $_COOKIE[ self::cookie_name() ] ) : '';
 		$challenge = $this->get_challenge( $token );
 		$errors = new WP_Error();
 		if ( ! is_array( $challenge ) ) {
@@ -131,7 +139,7 @@ final class WPGUARD_Two_Factor {
 		}
 
 		$user = get_user_by( 'id', (int) $challenge['user_id'] );
-		if ( ! $user instanceof WP_User ) {
+		if ( ! $user instanceof WP_User || ! $this->globally_enabled() || empty( $challenge['binding'] ) || ! hash_equals( (string) ( $challenge['binding'] ?? '' ), $this->challenge_binding( $user ) ) ) {
 			delete_transient( self::challenge_key( $token ) );
 			$errors->add( 'wpguard_2fa_user', __( 'The account for this challenge no longer exists.', 'hard-guard-security' ) );
 			$this->login_screen( $token, array(), $errors );
@@ -139,7 +147,7 @@ final class WPGUARD_Two_Factor {
 		}
 
 		if ( 'POST' === strtoupper( (string) ( isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_key( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : '' ) ) ) {
-			if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ), 'wpguard_2fa_' . $token ) ) {
+			if ( ! isset( $_POST['_wpnonce'] ) || ! is_string( $_POST['_wpnonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['_wpnonce'] ) ), 'wpguard_2fa_' . $token ) ) {
 				$errors->add( 'wpguard_2fa_nonce', __( 'The security token is invalid. Reload the page and try again.', 'hard-guard-security' ) );
 			} elseif ( ! empty( $_POST['wpguard_resend'] ) && 'email' === $challenge['method'] ) {
 				if ( time() - (int) ( $challenge['sent_at'] ?? 0 ) < MINUTE_IN_SECONDS ) {
@@ -150,14 +158,15 @@ final class WPGUARD_Two_Factor {
 						$errors->add( 'wpguard_2fa_resend_failed', $result->get_error_message() );
 					} else {
 						$challenge = $result;
-						$this->store_challenge( $token, $challenge );
+						if ( ! $this->store_challenge( $token, $challenge ) ) { $this->login_screen( '', array(), new WP_Error( 'wpguard_2fa_store_failed', __( 'Authentication could not be saved. Sign in again.', 'hard-guard-security' ) ) ); }
 						$errors->add( 'wpguard_2fa_resent', __( 'A new code was sent.', 'hard-guard-security' ) );
 					}
 				}
 			} else {
-				$code = isset( $_POST['wpguard_2fa_code'] ) ? strtoupper( trim( sanitize_text_field( wp_unslash( $_POST['wpguard_2fa_code'] ) ) ) ) : '';
-				$verification = $this->verify_challenge_code( $challenge, $user, $code );
-				if ( true === $verification ) {
+				$code = isset( $_POST['wpguard_2fa_code'] ) && is_string( $_POST['wpguard_2fa_code'] ) && strlen( $_POST['wpguard_2fa_code'] ) <= 64 ? strtoupper( trim( sanitize_text_field( wp_unslash( $_POST['wpguard_2fa_code'] ) ) ) ) : '';
+				$verification = WPGUARD_Auth_Guard::account_limit( 'verify', $user->ID, max( 3, min( 10, (int) self::policy( 'twofa_max_attempts' ) ) ), 600 ) && $this->verify_challenge_code( $challenge, $user, $code );
+				if ( true === $verification && WPGUARD_Auth_Guard::holds( $user->ID ) && hash_equals( $challenge['binding'], $this->challenge_binding( $user ) ) && delete_user_meta( $user->ID, self::ACTIVE_META, $challenge ) ) {
+					setcookie( self::cookie_name(), '', array( 'expires' => time() - 3600, 'path' => '/', 'secure' => is_ssl(), 'httponly' => true, 'samesite' => 'Lax' ) );
 					delete_transient( self::challenge_key( $token ) );
 					wp_set_current_user( $user->ID );
 					wp_set_auth_cookie( $user->ID, ! empty( $challenge['remember'] ) );
@@ -170,15 +179,16 @@ final class WPGUARD_Two_Factor {
 				}
 
 				$challenge['attempts'] = (int) $challenge['attempts'] + 1;
-				$max_attempts = max( 3, min( 10, (int) WPGUARD_Settings::get( 'twofa_max_attempts' ) ) );
+				$max_attempts = max( 3, min( 10, (int) self::policy( 'twofa_max_attempts' ) ) );
 				WPGUARD_Logger::log( 'twofa_failed', WPGUARD_IP::client_ip(), $user->user_login, __( 'Invalid two-factor authentication code.', 'hard-guard-security' ), array( 'method' => $challenge['method'], 'attempt' => $challenge['attempts'], 'user_id' => $user->ID ) );
 				if ( (int) $challenge['attempts'] >= $max_attempts ) {
+					delete_user_meta( $user->ID, self::ACTIVE_META );
 					delete_transient( self::challenge_key( $token ) );
 					WPGUARD_Logger::log( 'twofa_locked', WPGUARD_IP::client_ip(), $user->user_login, __( 'Two-factor challenge invalidated after too many attempts.', 'hard-guard-security' ), array( 'method' => $challenge['method'], 'user_id' => $user->ID ) );
 					$errors->add( 'wpguard_2fa_locked', __( 'Too many invalid codes. Please sign in again.', 'hard-guard-security' ) );
 					$challenge = array();
 				} else {
-					$this->store_challenge( $token, $challenge );
+					if ( ! $this->store_challenge( $token, $challenge ) ) { $this->login_screen( '', array(), new WP_Error( 'wpguard_2fa_store_failed', __( 'Authentication could not be saved. Sign in again.', 'hard-guard-security' ) ) ); }
 					$errors->add( 'wpguard_2fa_invalid', __( 'The code is invalid. Try again.', 'hard-guard-security' ) );
 				}
 			}
@@ -190,8 +200,8 @@ final class WPGUARD_Two_Factor {
 	public function admin_page(): void {
 		$this->guard_user();
 		$user = wp_get_current_user();
-		$can_manage = current_user_can( 'manage_options' );
-		$s = WPGUARD_Settings::get_all();
+		$can_manage = self::can_manage_policy();
+		$s = self::policy_settings();
 		$method = self::user_method( $user->ID );
 		$pending_totp = get_user_meta( $user->ID, self::PENDING_TOTP_META, true );
 		$pending_email = get_user_meta( $user->ID, self::PENDING_EMAIL_META, true );
@@ -212,6 +222,7 @@ final class WPGUARD_Two_Factor {
 			<?php if ( $can_manage ) : ?>
 			<div class="wpguard-panel">
 				<h2><?php esc_html_e( 'Global 2FA settings', 'hard-guard-security' ); ?></h2>
+				<?php if ( WPGUARD_Auth_Guard::network_policy() ) : ?><p class="description"><?php esc_html_e( 'Network activation: the main-site policy applies across the network. Enrolled accounts remain protected even when role enforcement is disabled; existing enabled subsite role requirements are retained as additional restrictions.', 'hard-guard-security' ); ?></p><?php endif; ?>
 				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 					<input type="hidden" name="action" value="wpguard_save_2fa_policy">
 					<?php wp_nonce_field( 'wpguard_save_2fa_policy' ); ?>
@@ -229,6 +240,7 @@ final class WPGUARD_Two_Factor {
 							<label class="wpguard-check"><input type="checkbox" name="twofa_required_roles[]" value="<?php echo esc_attr( (string) $role_key ); ?>" <?php checked( in_array( (string) $role_key, $required_roles, true ) ); ?>> <?php echo esc_html( translate_user_role( (string) $role_label ) ); ?></label>
 						<?php endforeach; ?>
 					</fieldset>
+					<label><?php esc_html_e( 'Current WordPress password', 'hard-guard-security' ); ?><input type="password" name="current_password" autocomplete="current-password" required></label>
 					<?php submit_button( __( 'Save 2FA settings', 'hard-guard-security' ) ); ?>
 				</form>
 				<details class="wpguard-emergency-details">
@@ -327,6 +339,7 @@ final class WPGUARD_Two_Factor {
 
 	public function save_policy(): void {
 		$this->guard_manager_post( 'wpguard_save_2fa_policy' );
+		WPGUARD_Auth_Guard::require_password();
 		$s = WPGUARD_Settings::get_all();
 		$s['twofa_enabled'] = empty( $_POST['twofa_enabled'] ) ? 0 : 1;
 		$s['twofa_allow_email'] = empty( $_POST['twofa_allow_email'] ) ? 0 : 1;
@@ -335,7 +348,7 @@ final class WPGUARD_Two_Factor {
 		$s['twofa_max_attempts'] = max( 3, min( 10, absint( $_POST['twofa_max_attempts'] ?? 5 ) ) );
 		$s['twofa_grace_days'] = max( 0, min( 30, absint( $_POST['twofa_grace_days'] ?? 7 ) ) );
 		$valid_roles = function_exists( 'wp_roles' ) ? array_keys( wp_roles()->roles ) : array();
-		$posted_roles = isset( $_POST['twofa_required_roles'] ) && is_array( $_POST['twofa_required_roles'] ) ? array_map( 'sanitize_key', wp_unslash( $_POST['twofa_required_roles'] ) ) : array();
+		$posted_roles = isset( $_POST['twofa_required_roles'] ) && is_array( $_POST['twofa_required_roles'] ) ? array_map( 'sanitize_key', array_filter( wp_unslash( $_POST['twofa_required_roles'] ), 'is_string' ) ) : array();
 		$posted_roles = array_unique( array_map( 'sanitize_key', $posted_roles ) );
 		$s['twofa_required_roles'] = array_values( array_intersect( $posted_roles, $valid_roles ) );
 		$has_usable_method = ! empty( $s['twofa_allow_email'] ) || ( ! empty( $s['twofa_allow_totp'] ) && WPGUARD_Crypto::available() );
@@ -343,6 +356,7 @@ final class WPGUARD_Two_Factor {
 			$this->set_notice( 'error', __( 'Role enforcement was not saved because no usable 2FA setup method is enabled. Enable email codes or authenticator applications with PHP encryption support.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
+		$s['twofa_policy_revision'] = bin2hex( random_bytes( 16 ) );
 		WPGUARD_Settings::update( $s );
 		$this->set_notice( 'success', __( 'Two-factor settings and role policy saved.', 'hard-guard-security' ) );
 		$this->redirect_admin();
@@ -351,12 +365,13 @@ final class WPGUARD_Two_Factor {
 	public function begin_email(): void {
 		$this->guard_user_post( 'wpguard_2fa_begin_email' );
 		$user = wp_get_current_user();
-		if ( ! WPGUARD_Settings::get( 'twofa_allow_email' ) || ! is_email( $user->user_email ) || ! $this->valid_current_password( $user ) ) {
+		if ( ! WPGUARD_Auth_Guard::account_limit( 'email', $user->ID, 3, 600 ) ) { $this->set_notice( 'error', __( 'Too many authentication requests. Try again later.', 'hard-guard-security' ) ); $this->redirect_admin(); }
+		if ( ! self::policy( 'twofa_allow_email' ) || ! is_email( $user->user_email ) || ! $this->valid_current_password( $user ) ) {
 			$this->set_notice( 'error', __( 'Email 2FA could not be started. Check the account email and current password.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
 		$code = (string) random_int( 100000, 999999 );
-		$pending = array( 'hash' => $this->code_hash( $code ), 'expires' => time() + 10 * MINUTE_IN_SECONDS );
+		$pending = array( 'hash' => $this->code_hash( $code ), 'expires' => time() + 10 * MINUTE_IN_SECONDS, 'binding' => $this->challenge_binding( $user ) );
 		$sent = (bool) WPGUARD_Language::with_user_locale(
 			(int) $user->ID,
 			static function () use ( $user, $code ): bool {
@@ -383,18 +398,22 @@ Site: %2$s', 'hard-guard-security' ),
 
 	public function confirm_email(): void {
 		$this->guard_user_post( 'wpguard_2fa_confirm_email' );
+		if ( ! self::policy( 'twofa_allow_email' ) ) { $this->redirect_admin(); }
 		$user = wp_get_current_user();
+		if ( ! WPGUARD_Auth_Guard::account_limit( 'verify', $user->ID, 5, 600 ) ) { $this->set_notice( 'error', __( 'Too many authentication requests. Try again later.', 'hard-guard-security' ) ); $this->redirect_admin(); }
 		$pending = get_user_meta( $user->ID, self::PENDING_EMAIL_META, true );
-		$code = isset( $_POST['verification_code'] ) ? preg_replace( '/\D+/', '', sanitize_text_field( wp_unslash( $_POST['verification_code'] ) ) ) : '';
-		if ( ! is_array( $pending ) || empty( $pending['expires'] ) || time() > (int) $pending['expires'] || ! hash_equals( (string) $pending['hash'], $this->code_hash( (string) $code ) ) ) {
+		$code = isset( $_POST['verification_code'] ) && is_string( $_POST['verification_code'] ) && strlen( $_POST['verification_code'] ) <= 32 ? preg_replace( '/\D+/', '', sanitize_text_field( wp_unslash( $_POST['verification_code'] ) ) ) : '';
+		if ( ! is_array( $pending ) || empty( $pending['expires'] ) || time() > (int) $pending['expires'] || empty( $pending['binding'] ) || ! hash_equals( (string) ( $pending['binding'] ?? '' ), $this->challenge_binding( $user ) ) || ! hash_equals( (string) $pending['hash'], $this->code_hash( (string) $code ) ) ) {
 			$this->set_notice( 'error', __( 'The email verification code is invalid or expired.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
+		if ( ! WPGUARD_Auth_Guard::holds( $user->ID ) ) { wp_die( esc_html__( 'Authentication lock lost.', 'hard-guard-security' ) ); }
 		update_user_meta( $user->ID, self::METHOD_META, 'email' );
 		delete_user_meta( $user->ID, self::GRACE_META );
 		delete_user_meta( $user->ID, self::PENDING_EMAIL_META );
 		delete_user_meta( $user->ID, self::SECRET_META );
 		delete_user_meta( $user->ID, self::LAST_COUNTER_META );
+		$this->invalidate_challenges( $user->ID );
 		$this->create_recovery_codes( $user->ID );
 		WPGUARD_Logger::log( 'twofa_enabled', WPGUARD_IP::client_ip(), $user->user_login, __( 'Email two-factor authentication enabled.', 'hard-guard-security' ), array( 'method' => 'email', 'user_id' => $user->ID ) );
 		$this->set_notice( 'success', __( 'Email two-factor authentication is now enabled.', 'hard-guard-security' ) );
@@ -404,7 +423,8 @@ Site: %2$s', 'hard-guard-security' ),
 	public function begin_totp(): void {
 		$this->guard_user_post( 'wpguard_2fa_begin_totp' );
 		$user = wp_get_current_user();
-		if ( ! WPGUARD_Settings::get( 'twofa_allow_totp' ) || ! WPGUARD_Crypto::available() || ! $this->valid_current_password( $user ) ) {
+		if ( ! WPGUARD_Auth_Guard::account_limit( 'setup', $user->ID, 5, 600 ) ) { $this->set_notice( 'error', __( 'Too many authentication requests. Try again later.', 'hard-guard-security' ) ); $this->redirect_admin(); }
+		if ( ! self::policy( 'twofa_allow_totp' ) || ! WPGUARD_Crypto::available() || ! $this->valid_current_password( $user ) ) {
 			$this->set_notice( 'error', __( 'Authenticator setup could not be started. Check the current password and PHP encryption support.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
@@ -414,28 +434,32 @@ Site: %2$s', 'hard-guard-security' ),
 			$this->set_notice( 'error', __( 'The authenticator secret could not be encrypted.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
-		update_user_meta( $user->ID, self::PENDING_TOTP_META, array( 'secret' => $encrypted, 'expires' => time() + 15 * MINUTE_IN_SECONDS ) );
+		update_user_meta( $user->ID, self::PENDING_TOTP_META, array( 'secret' => $encrypted, 'expires' => time() + 15 * MINUTE_IN_SECONDS, 'binding' => $this->challenge_binding( $user ) ) );
 		$this->set_notice( 'info', __( 'Scan the QR code with your authenticator application, then enter the generated code.', 'hard-guard-security' ) );
 		$this->redirect_admin();
 	}
 
 	public function confirm_totp(): void {
 		$this->guard_user_post( 'wpguard_2fa_confirm_totp' );
+		if ( ! self::policy( 'twofa_allow_totp' ) ) { $this->redirect_admin(); }
 		$user = wp_get_current_user();
+		if ( ! WPGUARD_Auth_Guard::account_limit( 'verify', $user->ID, 5, 600 ) ) { $this->set_notice( 'error', __( 'Too many authentication requests. Try again later.', 'hard-guard-security' ) ); $this->redirect_admin(); }
 		$pending = get_user_meta( $user->ID, self::PENDING_TOTP_META, true );
-		$code = isset( $_POST['verification_code'] ) ? sanitize_text_field( wp_unslash( $_POST['verification_code'] ) ) : '';
+		$code = isset( $_POST['verification_code'] ) && is_string( $_POST['verification_code'] ) && strlen( $_POST['verification_code'] ) <= 32 ? sanitize_text_field( wp_unslash( $_POST['verification_code'] ) ) : '';
 		$secret = is_array( $pending ) ? WPGUARD_Crypto::decrypt( (string) ( $pending['secret'] ?? '' ) ) : '';
 		$counter = '' !== $secret ? WPGUARD_TOTP::verify( $secret, $code, 1 ) : null;
-		if ( ! is_array( $pending ) || empty( $pending['expires'] ) || time() > (int) $pending['expires'] || null === $counter ) {
+		if ( ! is_array( $pending ) || empty( $pending['expires'] ) || time() > (int) $pending['expires'] || empty( $pending['binding'] ) || ! hash_equals( (string) ( $pending['binding'] ?? '' ), $this->challenge_binding( $user ) ) || null === $counter ) {
 			$this->set_notice( 'error', __( 'The authenticator code is invalid or the setup session expired.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
+		if ( ! WPGUARD_Auth_Guard::holds( $user->ID ) ) { wp_die( esc_html__( 'Authentication lock lost.', 'hard-guard-security' ) ); }
 		update_user_meta( $user->ID, self::SECRET_META, (string) $pending['secret'] );
 		update_user_meta( $user->ID, self::METHOD_META, 'totp' );
 		delete_user_meta( $user->ID, self::GRACE_META );
 		update_user_meta( $user->ID, self::LAST_COUNTER_META, $counter );
 		delete_user_meta( $user->ID, self::PENDING_TOTP_META );
 		delete_user_meta( $user->ID, self::PENDING_EMAIL_META );
+		$this->invalidate_challenges( $user->ID );
 		$this->create_recovery_codes( $user->ID );
 		WPGUARD_Logger::log( 'twofa_enabled', WPGUARD_IP::client_ip(), $user->user_login, __( 'Authenticator two-factor authentication enabled.', 'hard-guard-security' ), array( 'method' => 'totp', 'user_id' => $user->ID ) );
 		$this->set_notice( 'success', __( 'Authenticator two-factor authentication is now enabled.', 'hard-guard-security' ) );
@@ -466,12 +490,14 @@ Site: %2$s', 'hard-guard-security' ),
 			$this->set_notice( 'error', __( 'Recovery codes could not be generated. Check the current password.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
+		$this->invalidate_challenges( $user->ID );
 		$this->create_recovery_codes( $user->ID );
 		$this->set_notice( 'success', __( 'New recovery codes were generated. Previous codes no longer work.', 'hard-guard-security' ) );
 		$this->redirect_admin();
 	}
 
 	public function reset_user_2fa(): void {
+		WPGUARD_Auth_Guard::require_post();
 		$this->guard_manager();
 		$user_id = absint( $_POST['user_id'] ?? 0 );
 		check_admin_referer( 'wpguard_2fa_reset_user_' . $user_id );
@@ -481,6 +507,7 @@ Site: %2$s', 'hard-guard-security' ),
 			$this->set_notice( 'error', __( 'You are not allowed to reset 2FA for this user.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
+		if ( ! WPGUARD_Auth_Guard::lock_user( $user_id ) ) { wp_die( esc_html__( 'Authentication is temporarily busy.', 'hard-guard-security' ), '', array( 'response' => 503 ) ); }
 		if ( ! $this->valid_current_password( $current ) ) {
 			$this->set_notice( 'error', __( 'Your current WordPress password is incorrect.', 'hard-guard-security' ) );
 			$this->redirect_admin();
@@ -496,6 +523,7 @@ Site: %2$s', 'hard-guard-security' ),
 	}
 
 	public function reset_user_grace(): void {
+		WPGUARD_Auth_Guard::require_post();
 		$this->guard_manager();
 		$user_id = absint( $_POST['user_id'] ?? 0 );
 		check_admin_referer( 'wpguard_2fa_reset_grace_' . $user_id );
@@ -505,10 +533,12 @@ Site: %2$s', 'hard-guard-security' ),
 			$this->set_notice( 'error', __( 'The 2FA setup period could not be reset for this user.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
+		if ( ! WPGUARD_Auth_Guard::lock_user( $user_id ) ) { wp_die( esc_html__( 'Authentication is temporarily busy.', 'hard-guard-security' ), '', array( 'response' => 503 ) ); }
 		if ( ! $this->valid_current_password( $current ) ) {
 			$this->set_notice( 'error', __( 'Your current WordPress password is incorrect.', 'hard-guard-security' ) );
 			$this->redirect_admin();
 		}
+		$this->invalidate_challenges( $target->ID );
 		$deadline = $this->reset_grace_deadline( $target );
 		WPGUARD_Logger::log( 'twofa_grace_reset', WPGUARD_IP::client_ip(), $target->user_login, __( 'The 2FA setup grace period was reset by an administrator.', 'hard-guard-security' ), array( 'target_user_id' => $user_id, 'actor_user_id' => $current->ID, 'deadline' => $deadline ) );
 		/* translators: %s: runtime value shown in this message. */
@@ -517,11 +547,23 @@ Site: %2$s', 'hard-guard-security' ),
 	}
 
 	public static function user_requires_2fa( WP_User $user ): bool {
-		if ( ! (bool) WPGUARD_Settings::get( 'twofa_enabled' ) ) {
-			return false;
+		if ( ! self::instance()->globally_enabled() ) { return false; }
+		$required_roles = self::policy( 'twofa_enabled' ) ? array_map( 'sanitize_key', (array) self::policy( 'twofa_required_roles' ) ) : array();
+		$roles = (array) $user->roles;
+		if ( is_multisite() && is_super_admin( $user->ID ) ) { $roles[] = 'administrator'; }
+		if ( WPGUARD_Auth_Guard::network_policy() ) {
+			foreach ( get_blogs_of_user( $user->ID ) as $site ) {
+				if ( (int) $site->site_id !== (int) get_current_network_id() ) { continue; }
+				$member = new WP_User( $user->ID, '', (int) $site->userblog_id );
+				$roles = array_merge( $roles, (array) $member->roles );
+				// Do not silently weaken previously enabled site-level role requirements.
+				if ( (int) $site->userblog_id !== (int) get_main_site_id() ) {
+					$legacy = (array) get_blog_option( (int) $site->userblog_id, WPGUARD_Settings::OPTION, array() );
+					if ( ! empty( $legacy['twofa_enabled'] ) && array_intersect( (array) ( $legacy['twofa_required_roles'] ?? array() ), (array) $member->roles ) ) { return true; }
+				}
+			}
 		}
-		$required_roles = array_map( 'sanitize_key', (array) WPGUARD_Settings::get( 'twofa_required_roles' ) );
-		return ! empty( array_intersect( $required_roles, (array) $user->roles ) );
+		return ! empty( array_intersect( $required_roles, $roles ) );
 	}
 
 	public static function recovery_code_count( int $user_id ): int {
@@ -536,10 +578,10 @@ Site: %2$s', 'hard-guard-security' ),
 
 	private function method_available_for_user( string $method, WP_User $user ): bool {
 		if ( 'email' === $method ) {
-			return (bool) WPGUARD_Settings::get( 'twofa_allow_email' ) && is_email( $user->user_email );
+			return (bool) self::policy( 'twofa_allow_email' ) && is_email( $user->user_email );
 		}
 		if ( 'totp' === $method ) {
-			return (bool) WPGUARD_Settings::get( 'twofa_allow_totp' ) && '' !== $this->user_totp_secret( $user->ID );
+			return (bool) self::policy( 'twofa_allow_totp' ) && '' !== $this->user_totp_secret( $user->ID );
 		}
 		return false;
 	}
@@ -553,7 +595,7 @@ Site: %2$s', 'hard-guard-security' ),
 	}
 
 	private function reset_grace_deadline( WP_User $user ): int {
-		$days = max( 0, min( 30, (int) WPGUARD_Settings::get( 'twofa_grace_days' ) ) );
+		$days = max( 0, min( 30, (int) self::policy( 'twofa_grace_days' ) ) );
 		$deadline = time() + ( $days * DAY_IN_SECONDS );
 		update_user_meta( $user->ID, self::GRACE_META, $deadline );
 		return $deadline;
@@ -682,28 +724,48 @@ Site: %2$s', 'hard-guard-security' ),
 		<?php
 	}
 
+	public static function policy_settings(): array {
+		if ( WPGUARD_Auth_Guard::network_policy() && ! is_main_site() ) {
+			return wp_parse_args( (array) get_blog_option( get_main_site_id(), WPGUARD_Settings::OPTION, array() ), WPGUARD_Settings::defaults() );
+		}
+		return WPGUARD_Settings::get_all();
+	}
+
+	private static function policy( string $key ) { return self::policy_settings()[ $key ] ?? null; }
+
+	public static function can_manage_policy(): bool {
+		return current_user_can( 'manage_options' ) && ( ! is_multisite() || ( is_super_admin() && ( ! WPGUARD_Auth_Guard::network_policy() || is_main_site() ) ) );
+	}
+
+	public static function protects_user( WP_User $user ): bool {
+		return self::instance()->globally_enabled() && ( 'off' !== self::user_method( $user->ID ) || self::user_requires_2fa( $user ) );
+	}
+
 	private function globally_enabled(): bool {
-		return ! ( defined( 'WPGUARD_DISABLE_2FA' ) && WPGUARD_DISABLE_2FA ) && (bool) WPGUARD_Settings::get( 'twofa_enabled' );
+		return ! ( defined( 'WPGUARD_DISABLE_2FA' ) && WPGUARD_DISABLE_2FA ) && ( WPGUARD_Auth_Guard::network_policy() || (bool) self::policy( 'twofa_enabled' ) );
 	}
 
 	private function is_interactive_login(): bool {
-		if ( defined( 'XMLRPC_REQUEST' ) || defined( 'REST_REQUEST' ) || defined( 'WP_CLI' ) || wp_doing_ajax() || wp_doing_cron() ) {
-			return false;
-		}
-		if ( 'POST' !== strtoupper( (string) ( isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_key( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : '' ) ) ) {
-			return false;
-		}
-		/*
-		 * Do not depend on field names such as log/pwd. Custom login forms often
-		 * call wp_signon() with different POST names; limiting the check to core
-		 * field names would let those browser logins bypass 2FA. API, XML-RPC,
-		 * AJAX, cron and WP-CLI requests are excluded above.
-		 */
-		return (bool) apply_filters( 'wpguard_2fa_interactive_authentication', true );
+		return ! ( ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || wp_doing_ajax() || wp_doing_cron() ) && 'POST' === ( $_SERVER['REQUEST_METHOD'] ?? '' );
+	}
+
+	private static function cookie_name(): string { return 'wpguard_2fa_' . substr( hash( 'sha256', home_url( '/' ) ), 0, 16 ); }
+
+	private function challenge_binding( WP_User $user ): string {
+		global $wpdb;
+		$identity = $wpdb->get_row( $wpdb->prepare( 'SELECT user_pass, user_email FROM %i WHERE ID = %d', $wpdb->users, $user->ID ) );
+		if ( ! $identity || ! hash_equals( (string) $identity->user_pass, (string) $user->user_pass ) || (string) $identity->user_email !== (string) $user->user_email ) { return ''; }
+		$policy = array_intersect_key( self::policy_settings(), array_flip( array( 'twofa_enabled', 'twofa_allow_email', 'twofa_allow_totp', 'twofa_required_roles', 'twofa_grace_days', 'twofa_code_ttl_minutes', 'twofa_max_attempts', 'twofa_policy_revision' ) ) );
+		return hash_hmac( 'sha256', serialize( array( $user->user_pass, $user->user_email, self::user_method( $user->ID ), get_user_meta( $user->ID, self::EPOCH_META, true ), $policy ) ), wp_salt( 'auth' ) );
+	}
+
+	private function invalidate_challenges( int $user_id ): void {
+		update_user_meta( $user_id, self::EPOCH_META, bin2hex( random_bytes( 16 ) ) );
+		delete_user_meta( $user_id, self::ACTIVE_META );
 	}
 
 	private function requested_redirect(): string {
-		$value = isset( $_REQUEST['redirect_to'] ) ? sanitize_url( wp_unslash( $_REQUEST['redirect_to'] ) ) : admin_url(); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only redirect target validated again with wp_validate_redirect().
+		$value = isset( $_REQUEST['redirect_to'] ) && is_string( $_REQUEST['redirect_to'] ) ? sanitize_url( wp_unslash( $_REQUEST['redirect_to'] ) ) : admin_url(); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only redirect target validated again with wp_validate_redirect().
 		return wp_validate_redirect( (string) $value, admin_url() );
 	}
 
@@ -711,10 +773,11 @@ Site: %2$s', 'hard-guard-security' ),
 	 *  @return array<string,mixed>|WP_Error
 	 */
 	private function attach_and_send_email_code( array $challenge, WP_User $user ) {
+		if ( ! WPGUARD_Auth_Guard::account_limit( 'email', $user->ID, 3, 600 ) ) { return new WP_Error( 'wpguard_2fa_limit', __( 'Too many email codes requested. Try again later.', 'hard-guard-security' ) ); }
 		$code = (string) random_int( 100000, 999999 );
 		$challenge['email_code_hash'] = $this->code_hash( $code );
 		$challenge['sent_at'] = time();
-		$minutes = max( 3, min( 15, (int) WPGUARD_Settings::get( 'twofa_code_ttl_minutes' ) ) );
+		$minutes = max( 3, min( 15, (int) self::policy( 'twofa_code_ttl_minutes' ) ) );
 		$sent = (bool) WPGUARD_Language::with_user_locale(
 			(int) $user->ID,
 			static function () use ( $user, $code, $minutes ): bool {
@@ -742,8 +805,8 @@ Site: %2$s', 'hard-guard-security' ),
 		}
 
 		if ( 'email' === $challenge['method'] ) {
-			$digits = preg_replace( '/\D+/', '', $code );
-			return is_string( $digits ) && 6 === strlen( $digits ) && ! empty( $challenge['email_code_hash'] ) && hash_equals( (string) $challenge['email_code_hash'], $this->code_hash( $digits ) );
+			$digits = $code;
+			return 1 === preg_match( '/^[0-9]{6}$/D', $digits ) && ! empty( $challenge['email_code_hash'] ) && hash_equals( (string) $challenge['email_code_hash'], $this->code_hash( $digits ) );
 		}
 
 		if ( 'totp' === $challenge['method'] ) {
@@ -751,8 +814,7 @@ Site: %2$s', 'hard-guard-security' ),
 			$counter = WPGUARD_TOTP::verify( $secret, $code, 1 );
 			$last = (int) get_user_meta( $user->ID, self::LAST_COUNTER_META, true );
 			if ( null !== $counter && $counter > $last ) {
-				update_user_meta( $user->ID, self::LAST_COUNTER_META, $counter );
-				return true;
+				return WPGUARD_Auth_Guard::holds( $user->ID ) && (bool) update_user_meta( $user->ID, self::LAST_COUNTER_META, $counter, $last );
 			}
 		}
 		return false;
@@ -769,9 +831,9 @@ Site: %2$s', 'hard-guard-security' ),
 		}
 		foreach ( $hashes as $index => $hash ) {
 			if ( wp_check_password( $candidate, (string) $hash ) ) {
+				$previous = $hashes;
 				unset( $hashes[ $index ] );
-				update_user_meta( $user_id, self::RECOVERY_META, array_values( $hashes ) );
-				return true;
+				return WPGUARD_Auth_Guard::holds( $user_id ) && (bool) update_user_meta( $user_id, self::RECOVERY_META, array_values( $hashes ), $previous );
 			}
 		}
 		return false;
@@ -799,21 +861,24 @@ Site: %2$s', 'hard-guard-security' ),
 
 	/** @return array<string,mixed>|null */
 	private function get_challenge( string $token ): ?array {
-		if ( '' === $token ) {
-			return null;
-		}
-		$value = get_transient( self::challenge_key( $token ) );
-		if ( ! is_array( $value ) || empty( $value['expires'] ) || time() > (int) $value['expires'] ) {
-			delete_transient( self::challenge_key( $token ) );
-			return null;
-		}
+		if ( ! preg_match( '/^[a-f0-9]{64}$/D', $token ) ) { return null; }
+		$lookup = get_transient( self::challenge_key( $token ) );
+		$user_id = is_int( $lookup ) || ( is_string( $lookup ) && ctype_digit( $lookup ) ) ? (int) $lookup : 0;
+		if ( $user_id <= 0 || ! WPGUARD_Auth_Guard::lock_user( $user_id ) ) { return null; }
+		$value = get_user_meta( $user_id, self::ACTIVE_META, true );
+		if ( ! is_array( $value ) || ! hash_equals( self::challenge_key( $token ), (string) ( $value['token_hash'] ?? '' ) ) || time() >= (int) ( $value['expires'] ?? 0 ) || (int) ( $value['user_id'] ?? 0 ) !== $user_id ) { return null; }
 		return $value;
 	}
 
-	/** @param array<string,mixed> $challenge */
-	private function store_challenge( string $token, array $challenge ): void {
+	private function store_challenge( string $token, array $challenge ): bool {
+		$user_id = (int) $challenge['user_id'];
+		if ( ! WPGUARD_Auth_Guard::holds( $user_id ) ) { return false; }
+		$challenge['token_hash'] = self::challenge_key( $token );
 		$ttl = max( 1, (int) $challenge['expires'] - time() );
-		set_transient( self::challenge_key( $token ), $challenge, $ttl );
+		update_user_meta( $user_id, self::ACTIVE_META, $challenge );
+		if ( get_user_meta( $user_id, self::ACTIVE_META, true ) !== $challenge ) { return false; }
+		set_transient( self::challenge_key( $token ), $user_id, $ttl );
+		return (int) get_transient( self::challenge_key( $token ) ) === $user_id;
 	}
 
 	private static function challenge_key( string $token ): string {
@@ -830,9 +895,8 @@ Site: %2$s', 'hard-guard-security' ),
 		}
 		$method = (string) $challenge['method'];
 		?>
-		<form name="wpguard-2fa-form" id="wpguard-2fa-form" action="<?php echo esc_url( add_query_arg( array( 'action' => 'wpguard_2fa', 'token' => rawurlencode( $token ) ), wp_login_url() ) ); ?>" method="post">
-			<?php wp_nonce_field( 'wpguard_2fa_' . $token ); ?>
-			<input type="hidden" name="token" value="<?php echo esc_attr( $token ); ?>">
+		<form name="wpguard-2fa-form" id="wpguard-2fa-form" action="<?php echo esc_url( add_query_arg( array( 'action' => 'wpguard_2fa' ), wp_login_url() ) ); ?>" method="post">
+			<?php wp_nonce_field( 'wpguard_2fa_' . $token, '_wpnonce', false ); ?>
 			<?php if ( 'email' === $method ) : ?>
 				<?php /* translators: %s: runtime value shown in this message. */ ?>
 				<p class="message"><?php echo esc_html( sprintf( __( 'Enter the code sent to %s.', 'hard-guard-security' ), $this->mask_email( $user->user_email ) ) ); ?></p>
@@ -862,11 +926,12 @@ Site: %2$s', 'hard-guard-security' ),
 	}
 
 	private function valid_current_password( WP_User $user ): bool {
-		$password = isset( $_POST['current_password'] ) ? (string) wp_unslash( $_POST['current_password'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Passwords must not be altered before wp_check_password().
-		return '' !== $password && wp_check_password( $password, $user->user_pass, $user->ID );
+		return (int) $user->ID === get_current_user_id() && WPGUARD_Auth_Guard::verify_current_password();
 	}
 
 	private function clear_user_2fa( int $user_id ): void {
+		$this->invalidate_challenges( $user_id );
+		delete_transient( 'wpguard_2fa_codes_' . $user_id );
 		foreach ( array( self::METHOD_META, self::SECRET_META, self::PENDING_TOTP_META, self::PENDING_EMAIL_META, self::RECOVERY_META, self::LAST_COUNTER_META, self::GRACE_META ) as $key ) {
 			delete_user_meta( $user_id, $key );
 		}
@@ -889,18 +954,21 @@ Site: %2$s', 'hard-guard-security' ),
 	}
 
 	private function guard_manager(): void {
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! self::can_manage_policy() ) {
 			wp_die( esc_html__( 'You are not allowed to manage the two-factor authentication policy.', 'hard-guard-security' ), '', array( 'response' => 403 ) );
 		}
 	}
 
 	private function guard_user_post( string $action ): void {
 		$this->guard_user();
+		WPGUARD_Auth_Guard::require_post();
 		check_admin_referer( $action );
+		if ( ! WPGUARD_Auth_Guard::lock_user( get_current_user_id() ) ) { wp_die( esc_html__( 'Authentication is temporarily busy.', 'hard-guard-security' ), '', array( 'response' => 503 ) ); }
 	}
 
 	private function guard_manager_post( string $action ): void {
 		$this->guard_manager();
+		WPGUARD_Auth_Guard::require_post();
 		check_admin_referer( $action );
 	}
 

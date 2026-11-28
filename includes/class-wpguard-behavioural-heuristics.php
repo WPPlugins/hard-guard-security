@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class WPGUARD_Behavioural_Heuristics {
-	public const ENGINE_VERSION = '2.0';
+	public const ENGINE_VERSION = '2.1';
 	/**
 	 * Analyse PHP source without executing it.
 	 *
@@ -138,6 +138,7 @@ final class WPGUARD_Behavioural_Heuristics {
 		);
 
 		self::analyse_php_flows( $code, $rules, $first_offset );
+		self::analyse_payload_loaders( $source, $code, $rules, $first_offset );
 
 
 		return array( 'rules' => $rules, 'offset' => $first_offset );
@@ -284,6 +285,79 @@ final class WPGUARD_Behavioural_Heuristics {
 			'~\b(?:shell_exec|passthru|system|proc_open|popen)\s*\(~i',
 			'~\b(?:file_put_contents|move_uploaded_file|chmod|unlink)\s*\(~i',
 		) );
+	}
+
+
+	/** Detect tightly coupled executable writes and indirect decoding without running scanned PHP. */
+	private static function analyse_payload_loaders( string $source, string $code, array &$rules, ?int &$offset ): void {
+		// Require an actual nested read/write call, a literal executable destination,
+		// an HTTP(S) URL (possibly split into literals), and request data in that URL.
+		$write = <<<'REGEX'
+~(?<![\w:$>])file_put_contents\s*\(\s*(['"])[^'"\r\n]{1,240}\.(?:php[0-9]*|phtml|pht|phar|phps|inc)\1\s*,\s*@?\s*file_get_contents\s*\(\s*~i
+REGEX;
+		$cursor = 0;
+		for ( $i = 0; $i < 128 && preg_match( $write, $source, $hit, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+			$start = (int) $hit[0][1];
+			$cursor = $start + strlen( $hit[0][0] );
+			if ( ! preg_match( '~^file_put_contents\s*\(\s*,\s*@?\s*file_get_contents\s*\(\s*$~i', substr( $code, $start, $cursor - $start ) ) ) { continue; }
+			$url = substr( $source, $cursor, 2048 );
+			// Accept only simple literal concatenations followed by a direct request value.
+			if ( ! preg_match( '~^((?:[\'\"][^\'\"\\\\\r\n]{1,512}[\'\"]\s*\.\s*){1,16})(\$_(?:GET|POST|REQUEST|COOKIE)\s*\[\s*[\'\"][^\'\"\r\n]{1,128}[\'\"]\s*\])\s*\)~i', $url, $parts, PREG_OFFSET_CAPTURE ) ) { continue; }
+			preg_match_all( '~([\'\"])([^\'\"]*)\1~', $parts[1][0], $literals );
+			$prefix = implode( '', $literals[2] );
+			$request_pos = $cursor + (int) $parts[2][1];
+			if ( preg_match( '~^https?://[^/\s]+~i', $prefix ) && '$' === ( $code[ $request_pos ] ?? '' ) ) {
+				self::append_rule( $rules, $offset, 'php_remote_payload_write', __( 'Request-controlled remote data is downloaded directly into an executable PHP file.', 'hard-guard-security' ), 110, $start );
+				break;
+			}
+		}
+
+		// Resolve only simple literal aliases in a bounded window preceding eval.
+		// No PHP evaluation, payload decoding, dynamic invocation or network access.
+		$cursor = 0;
+		for ( $i = 0; $i < 128 && preg_match( '~\beval\s*\(\s*@?\s*(\$[a-z_][a-z0-9_]*)\s*\(\s*@?\s*(\$[a-z_][a-z0-9_]*)\s*\(~i', $code, $hit, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+			$start = (int) $hit[0][1];
+			$cursor = $start + strlen( $hit[0][0] );
+			$base = max( 0, $start - 16384 );
+			$outer = self::literal_function_alias( $source, $code, $hit[1][0], $base, $start );
+			$inner = self::literal_function_alias( $source, $code, $hit[2][0], $base, $start );
+			$decoders = array( 'base64_decode', 'gzinflate', 'gzuncompress', 'gzdecode', 'str_rot13', 'hex2bin' );
+			if ( in_array( $outer, $decoders, true ) && in_array( $inner, $decoders, true ) ) {
+				self::append_rule( $rules, $offset, 'php_obfuscated_decoder_execution', __( 'PHP dynamically executes data processed by statically resolved decoder aliases.', 'hard-guard-security' ), 120, $start );
+				break;
+			}
+		}
+	}
+
+	/** Resolve a plain ASCII literal assignment or concatenation of literal string offsets. */
+	private static function literal_function_alias( string $source, string $code, string $variable, int $base, int $end ): string {
+		$window = substr( $code, $base, $end - $base );
+		$pattern = '~' . preg_quote( $variable, '~' ) . '(?![a-zA-Z0-9_])\s*=(?!=|>)~';
+		if ( ! preg_match_all( $pattern, $window, $assignments, PREG_OFFSET_CAPTURE ) ) { return ''; }
+		$last = end( $assignments[0] );
+		$assignment = $base + (int) $last[1];
+		$rhs = $assignment + strlen( $last[0] );
+		$tail = substr( $source, $rhs, min( 4096, $end - $rhs ) );
+		if ( preg_match( '~^\s*([\'\"])([a-zA-Z0-9_]{1,64})\1\s*;~', $tail, $literal ) ) { return strtolower( $literal[2] ); }
+		if ( ! preg_match( '~^\s*((?:\$[a-zA-Z_][a-zA-Z0-9_]*\s*\[\s*[0-9]{1,3}\s*\]\s*\.\s*){1,63}\$[a-zA-Z_][a-zA-Z0-9_]*\s*\[\s*[0-9]{1,3}\s*\])\s*;~', $tail, $expression ) ) { return ''; }
+		preg_match_all( '~(\$[a-zA-Z_][a-zA-Z0-9_]*)\s*\[\s*([0-9]{1,3})\s*\]~', $expression[1], $indices, PREG_SET_ORDER );
+		$result = '';
+		$alphabets = array();
+		foreach ( $indices as $index ) {
+			$name = $index[1];
+			if ( ! isset( $alphabets[ $name ] ) ) {
+				$before = substr( $code, $base, $assignment - $base );
+				if ( ! preg_match_all( '~' . preg_quote( $name, '~' ) . '(?![a-zA-Z0-9_])\s*=(?!=|>)~', $before, $matches, PREG_OFFSET_CAPTURE ) ) { return ''; }
+				$match = end( $matches[0] );
+				$pos = $base + (int) $match[1] + strlen( $match[0] );
+				if ( ! preg_match( '~^\s*([\'\"])([a-zA-Z0-9_]{1,256})\1\s*;~', substr( $source, $pos, 512 ), $alphabet ) ) { return ''; }
+				$alphabets[ $name ] = $alphabet[2];
+			}
+			$char = $alphabets[ $name ][ (int) $index[2] ] ?? '';
+			if ( '' === $char ) { return ''; }
+			$result .= $char;
+		}
+		return strtolower( $result );
 	}
 
 	/** Scan standalone JS and actual inline script bodies. Bounded static analysis, not a JS runtime. */

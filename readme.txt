@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.14.15
+Stable tag: 1.18.14.27
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,8 +40,8 @@ https://www.youtube.com/watch?v=CKiPjClNP9A
 
 * Quick and Full malware scans performed locally with scan history, SHA-256 ignore rules, quarantine, and restoration.
 * Live severity counters for open file findings, with clickable filters for Critical, High, Suspicious, Low and Informational results.
-* Manual Custom Scan for any combination of installed plugin directories, theme directories and the configured uploads directory, with the same file detection as Full Scan. Must-use plugins, external/symlink directories, database malware and vulnerability checks are not included.
-* Optional read-only Database Malware Scanner for manual Quick/Full scans with separate SQL findings, context-aware behavioural heuristics, and SC-family persistence indicators in options/database triggers.
+* Manual Custom Scan for any combination of Plugins, Themes, Uploads, wp-admin, wp-content and wp-includes, with recursive Full Scan file detection. wp-content includes eligible must-use plugins and other content files. External/symlink directories and vulnerability checks are not included. Database malware scanning is optional.
+* Optional read-only Database Malware Scanner for manual Quick/Full/Custom scans with separate SQL findings, context-aware behavioural heuristics, and SC-family persistence indicators in options/database triggers.
 * Full and Automatic scans include a separate Vulnerabilities & updates stage for WordPress Core, plugins, and themes.
 * Known-vulnerability matching is performed locally against a signed Hard Guard threat-intelligence database; plugin/theme inventory and scan results are not sent to Hard Guard.
 * Outdated components are identified separately from known vulnerabilities using WordPress' existing local update cache, without Hard Guard forcing an additional inventory request.
@@ -110,7 +110,7 @@ When an administrator runs the WordPress Core integrity check, the plugin reques
 
 Plugins that declare a non-WordPress.org update source are not queried. A missing manifest is reported as Unverified rather than unsafe.
 
-File Repair is administrator-initiated. It requests the exact Core version, locale and file path from api.wordpress.org and core.svn.wordpress.org, or the exact plugin slug, version and file path from downloads.wordpress.org and plugins.svn.wordpress.org. Only official file identifiers are requested; local file contents and hashes are not sent. The downloaded file must match the official checksum. The previous local file (up to 1 MiB) is retained as a non-autoloaded, base64-encoded database option until the administrator undoes the repair or discards the backup. The backup may contain sensitive or malicious content. File Repair requires direct writable filesystem access and appropriate update capabilities; themes, nonstandard plugin directories, missing parent directories, and unsupported sources are not repairable.
+File Repair is administrator-initiated. It requests the exact Core version, locale and file path from api.wordpress.org and core.svn.wordpress.org, or the exact plugin slug, version and file path from downloads.wordpress.org and plugins.svn.wordpress.org. Only official file identifiers are requested; local file contents and hashes are not sent. If SVN fails, File Repair may download the corresponding official plugin ZIP or standard Core release ZIP from downloads.wordpress.org (up to 64 MiB, requires PHP ZipArchive). Only the exact requested file is read; archives are not extracted. The downloaded file must match the official checksum for the installed version and locale. The previous local file (up to 1 MiB) is retained as a non-autoloaded, base64-encoded database option until the administrator undoes the repair or discards the backup. The backup may contain sensitive or malicious content. File Repair requires direct writable filesystem access and appropriate update capabilities; themes, nonstandard plugin directories, missing parent directories, and unsupported sources are not repairable.
 
 WordPress.org privacy policy: https://wordpress.org/about/privacy/
 Core checksum reference: https://developer.wordpress.org/reference/functions/get_core_checksums/
@@ -153,7 +153,7 @@ Hard Guard Security stores security data locally. Depending on enabled modules, 
 
 Known password, token, nonce, cookie, authorization, and API-key fields are redacted before Audit Log storage. Plaintext Application Passwords and their hashes are not written to Hard Guard Security logs. TOTP secrets and SMTP passwords are encrypted when Sodium or OpenSSL is available; recovery codes are stored as one-way hashes.
 
-Active Sessions reads existing WordPress login-session metadata only when an authorized administrator opens that tab. Live Traffic is temporary and on-demand: while the tab is open, short browser heartbeats can contain the resolved IP address, logged-in WordPress identity when applicable, current page path, user agent, and last-seen time. This temporary state is not added to Audit Log history and expires shortly after monitoring stops. Sensitive query parameters are redacted.
+Active Sessions reads existing WordPress login-session metadata only when an authorized administrator opens that tab. Live Traffic is temporary and on-demand: while the tab is open, short browser heartbeats can contain the resolved IP address, logged-in WordPress identity when applicable, current page path, user agent, and last-seen time. This temporary state is not added to Audit Log history. Visitors expire from the display after 75 seconds; expired non-autoloaded database rows are removed during monitoring and scheduled cleanup (physical removal can be delayed if WP-Cron is not running). Sensitive query parameters are redacted.
 
 Retention controls are available for Audit Log, Antispam, scanner history, and other records. WordPress privacy-policy suggestions are added under Settings > Privacy. Personal-data export and erasure callbacks are registered under Tools > Export Personal Data and Tools > Erase Personal Data. Erasure removes user-specific plugin metadata and matching antispam and lockout records, while matching Audit Log events are anonymized so non-personal security metadata can be retained.
 
@@ -211,6 +211,74 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.14.27 =
+* Live Traffic: 30-second heartbeats with small jitter, 15-second admin polling, 75-second online window, no overlapping requests, and bounded retry backoff on HTTP 429/network failures. Monitoring remains on-demand with a 40-second lease.
+* Live Traffic limits remain atomic (30 per IP bucket and 300 per site per 10 seconds). Existing counters use one conditional UPDATE per limit; new or denied counters may require an additional INSERT IGNORE. Authentication and other security counters are unchanged.
+* Independent, non-autoloaded, lease-scoped visitor rows replace the shared transient, avoiding lost updates between different visitors. The newest 250 active records are displayed. Expired records are removed during polling and WP-Cron cleanup; physical deletion can be delayed if cron is unavailable. Deactivation and uninstall clear temporary visitor data.
+* Compatible with WordPress persistent object caches for the monitor lease; counters and visitor rows deliberately bypass caches to retain atomic database writes. No new tables, changes to malware signatures or changes to 2FA policy. Test on staging with real MySQL/MariaDB, page caches and concurrent visitors.
+
+= 1.18.14.26 =
+* Authentication hardening: require interactive browser 2FA for protected accounts; refuse password logins through unsupported AJAX, REST, XML-RPC and non-POST contexts. Local WP-CLI remains trusted. Existing sessions are not revoked automatically. Application Passwords are denied for protected accounts; review API integrations before updating.
+* Database-backed fixed-window limits for account/IP buckets, challenge creation, verification, email and administrative reauthentication. Serialized per-account challenge and setup operations using database advisory locks, conditional recovery/TOTP metadata updates and single active challenge. Database locks require a compatible MySQL/MariaDB connection; failures block protected operations. Old challenges and pending enrollments need to be restarted.
+* Challenge tokens use a short-lived HttpOnly SameSite cookie rather than URL parameters, with Secure on HTTPS. Challenge state is bound to password, email, factor revision and policy. Require the current password for global 2FA policy, Application Password policy and JSON settings import; stricter POST checks on administrative mutations.
+* Network activation: main-site policy applies across the network; enrolled accounts remain protected and legacy enabled subsite role requirements remain additional restrictions. Main-site super administrators manage the policy. Review network policy and role settings before rollout.
+* SSL certificate diagnostics resolve and validate public IP addresses and connect directly to an approved IP with the original TLS peer name; private/unresolved targets are refused. Live Traffic uses atomic database-backed fixed-window counters. Repair and quarantine operations share an advisory lock and additional identity checks; external filesystem writers are not locked by this mechanism.
+* No new database tables or malware signature changes. New non-autoloaded rate options are cleaned by the existing daily cleanup and uninstall. Test on staging with the real database, login integrations and Multisite before production deployment.
+
+= 1.18.14.25 =
+* Security hardening: File Repair requires the current administrator password for repair, undo and discard, with a temporary per-user attempt limit. Failed operations are recorded in Audit Log without passwords. Additional parent/target checks before atomic replacement.
+* Quarantine requires the corresponding update capabilities, main-site super administrator on Multisite, direct filesystem access and WordPress file modification policy. POST and nonce required in Scanner AJAX; password attempts limited.
+* New quarantine files require a private owner-only directory outside known public roots (0700 directory, 0600 file). No public uploads fallback. If unavailable, configure WPGUARD_QUARANTINE_DIR with the host. Legacy public or insecure quarantine locations are not migrated or automatically restored; review existing files with hosting tools. Hosting HTTP aliases cannot be verified from PHP.
+* Quarantine and restore verify SHA-256, canonical paths, file identity, ownership and permissions for new records; refuse links and overwrites. Exclusive bounded copies (100 MiB maximum), verified before original removal. Restore copies are non-atomic; retain backups and use a maintenance window. Additional uninstall path checks.
+* Live Traffic: bounded best-effort rate limiter (30 requests per IP hash bucket and 300 total per 10 seconds), strict POST and bounded input. Shared transient counters are not atomic under concurrent requests; use hosting/WAF limits for stronger protection.
+* No malware signature or database schema changes.
+
+= 1.18.14.24 =
+* Tools > File Repair: attempts to preserve the original UID/GID on the staged replacement, without changing ownership of the target. Refuses mismatched metadata by default and reports target/staged UID, GID and modes.
+* Optional per-operation Compatibility Repair Mode for existing-file repair and undo when atomic replacement cannot preserve ownership. Non-atomic, advisory-locked in-place write with verified backup, identity/metadata checks, SHA-256 verification and best-effort rollback. Use a full backup and maintenance window. Hosting permissions and WordPress file modification policy still apply.
+* Failed repair clears its pending backup only if the original file contents and identity/metadata (or original absence) are verified unchanged. Existing pending backups remain manual. No scanner or schema changes.
+
+= 1.18.14.23 =
+* Tools > File Repair: tries the exact localized Core release ZIP before the standard release ZIP; every candidate must match the official checksum for the installed version and locale.
+* Displays repair results inline, verifies the current file against the pending backup and replacement SHA-256, and adds a button to refresh the appropriate integrity report. Historical reports are not silently edited.
+* Adds an explicit owner/group mismatch diagnostic. Existing repair permissions, rollback and checksum safeguards remain unchanged.
+
+= 1.18.14.22 =
+* Tools > File Repair: adds official exact-version ZIP fallback when SVN downloads fail or do not match the official checksum. Reads only the requested entry (including .htaccess), without extracting archives; requires PHP ZipArchive for the fallback. Core fallback uses the standard release ZIP and still requires the installed locale checksum. Package limit 64 MiB, individual file limit 1 MiB.
+* Follows at most two HTTPS redirects to approved WordPress.org hosts, reports HTTP status, transport and ZIP errors, checks local writability before downloads and displays the verified source in the preview.
+* Restores missing files using atomic hard links where supported, otherwise exclusive creation without overwriting existing files. Exclusive creation is not atomic; existing-file replacement remains staged and atomic. Retains rollback backup and post-write SHA-256 verification. Respects file modification policies and administrator confirmation.
+* Adds .htaccess repair warning and backup recovery guidance. No scanner, database schema or minimum PHP version changes.
+
+= 1.18.14.21 =
+* Scanner: opt-in Scan Exclusions for Quick, Full, Custom and automatic file scans; exact directory names or root-relative paths and supported non-code extensions. Defaults disabled with no excluded directories.
+* Protected code/config extensions and core root directories cannot be excluded by these respective filters. Supported image/PDF exclusions require matching header and bounded content check. Excluded directory contents can contain undetected threats.
+* Per-scan exclusion snapshot and counters in progress and historical results. Database, File Integrity, Server Rules Guard and vulnerability checks remain independent. No schema change.
+
+= 1.18.14.20 =
+* Scanner: Custom Scan now supports the optional Also scan the database checkbox. Scans the selected directories first, then wp_options, wp_posts, wp_postmeta and available persistence metadata under the same scan ID.
+* Custom Scan history and reports identify the combined scope. All scan checkboxes start unchecked; Custom Scan still requires at least one directory. Standalone Database Scan and Quick/Full behavior remain unchanged.
+* No changes to malware detection rules, database schema or minimum PHP version.
+
+= 1.18.14.19 =
+* Scanner: Custom Scan starts with all directory options unchecked. Only explicitly selected directories are scanned; an empty selection is rejected. Starting a different scan mode clears the unused Custom Scan selection.
+* No changes to detection rules, database schema or minimum PHP version.
+
+= 1.18.14.18 =
+* Scanner: suppresses the sole php_in_uploads finding for index.php files whose complete contents match known harmless empty, Silence is golden, or WPForms 404 directory placeholders.
+* Full content scanning and all other findings remain enabled; no directory allowlists or filename-only exclusions. Modified or unrecognized PHP files retain existing detection rules.
+* No database schema or minimum PHP version changes.
+
+= 1.18.14.17 =
+* Scanner: Custom Scan adds wp-admin, wp-content and wp-includes as independently selectable recursive directory scopes, combinable with Plugins, Themes and Uploads.
+* Uses the configured WordPress content directory, includes eligible must-use plugins and other content files when wp-content is selected, and avoids duplicate traversal of overlapping selected roots.
+* Keeps existing path restrictions, file limits, malware rules, legacy scan labels, and database schema. No new PHP requirements.
+
+= 1.18.14.16 =
+* Malware Scanner: Behavioural Heuristics Engine 2.1 detects request-controlled HTTP(S) downloads written directly to executable PHP files, including split URL literals.
+* Detects nested dynamic decoder aliases passed to eval() using bounded static literal and string-offset resolution. Scanned code and payloads are never executed or decoded.
+* Malware Scanner and Server Rules Guard detect broad script denial followed by a suspicious allowlist of named PHP files, including in the WordPress root. Existing server-rules settings and scan limits remain in effect.
+* Adds localizable finding labels. No database schema or minimum PHP version changes.
+
 = 1.18.14.15 =
 * Tools: plugin integrity and File Repair share validated single or multiple official SHA-256 and MD5 checksums. Any matching digest of the preferred algorithm is accepted; SHA-256 mismatches never fall back to MD5.
 * Modified root readme.txt documentation is informational only after a bounded content check finds no suspicious indicators. Unreadable, oversized or suspicious documents remain warnings; executable file severity is unchanged.

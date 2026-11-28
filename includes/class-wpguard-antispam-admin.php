@@ -460,6 +460,7 @@ Previous local spam: up to +40</code></pre></div>
 	}
 
 	private function guard_post( string $nonce_action ): void {
+		WPGUARD_Auth_Guard::require_post();
 		$this->guard();
 		check_admin_referer( $nonce_action );
 	}

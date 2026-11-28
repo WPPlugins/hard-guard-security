@@ -93,6 +93,9 @@ final class WPGUARD_Scanner_Admin {
 			<div class="notice notice-warning inline"><p><strong><?php esc_html_e( 'Important:', 'hard-guard-security' ); ?></strong> <?php esc_html_e( 'A scanner can produce false positives and cannot guarantee that a site is clean. Review every result and make a full backup before quarantining a file.', 'hard-guard-security' ); ?></p></div>
 			<div class="notice notice-info inline"><p><?php esc_html_e( 'Hard Guard Security Scanner searches website files for specific signs of malicious or injected code, including executable files in unusual locations, hidden PHP, double file extensions, obfuscated code-execution chains, and commands controlled by request data. It intentionally avoids broad checksum, permission, unreadable-file, and symlink warnings that commonly cause false positives. Run a new scan after updating because earlier scan results are not recalculated.', 'hard-guard-security' ); ?></p></div>
 
+			<?php if ( isset( $_GET['exclusions_invalid'] ) ) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
+				<div class="notice notice-warning is-dismissible"><p><?php esc_html_e( 'Invalid or protected scan exclusions were removed. Review the saved exclusion settings.', 'hard-guard-security' ); ?></p></div>
+			<?php endif; ?>
 			<?php if ( isset( $_GET['scanner_cleared'] ) ) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
 				<div class="notice notice-success is-dismissible"><p>
 					<?php
@@ -139,14 +142,18 @@ final class WPGUARD_Scanner_Admin {
 					<button type="button" class="button button-secondary button-hero wpguard-scanner-start" data-scan-type="full"><?php esc_html_e( 'Full Scan', 'hard-guard-security' ); ?></button>
 					<button type="button" class="button button-secondary button-hero wpguard-scanner-start" data-scan-type="database"><?php esc_html_e( 'Database Scan', 'hard-guard-security' ); ?></button>
 				</div>
-				<label class="wpguard-check wpguard-database-scan-option"><input type="checkbox" id="wpguard-scanner-database-scan" value="1"> <strong><?php esc_html_e( 'Also scan the database', 'hard-guard-security' ); ?></strong> — <?php esc_html_e( 'add a read-only database malware check to Quick Scan or Full Scan', 'hard-guard-security' ); ?></label>
-				<p class="description"><?php esc_html_e( 'Database Scan checks only wp_options, wp_posts, wp_postmeta and database persistence metadata, without scanning any files. Quick Scan with the checkbox checks wp_options; Full Scan with the checkbox checks all three tables. Database records are never modified or cleaned automatically.', 'hard-guard-security' ); ?></p>
+				<?php if ( ! empty( $settings['scanner_exclusions_enabled'] ) ) : ?><div class="notice notice-warning inline"><p><?php esc_html_e( 'Scan exclusions are enabled. New file scans will use the saved exclusions in Scanner settings.', 'hard-guard-security' ); ?></p></div><?php endif; ?>
+				<label class="wpguard-check wpguard-database-scan-option"><input type="checkbox" id="wpguard-scanner-database-scan" value="1" autocomplete="off"> <strong><?php esc_html_e( 'Also scan the database', 'hard-guard-security' ); ?></strong> — <?php esc_html_e( 'add a read-only database malware check to Quick Scan, Full Scan or Custom Scan', 'hard-guard-security' ); ?></label>
+				<p class="description"><?php esc_html_e( 'Database Scan checks only wp_options, wp_posts, wp_postmeta and database persistence metadata, without scanning any files. Quick Scan with the checkbox checks wp_options; Full Scan and Custom Scan with the checkbox check all three tables. Database records are never modified or cleaned automatically.', 'hard-guard-security' ); ?></p>
 				<fieldset class="wpguard-custom-scan">
 					<legend><strong><?php esc_html_e( 'Custom Scan', 'hard-guard-security' ); ?></strong></legend>
-					<p class="description"><?php esc_html_e( 'Choose plugin, theme and uploads directories to scan. Inactive plugins and themes are included. Uses Full Scan file detection and the same file limits, without a database or vulnerability scan. Must-use plugins are not included.', 'hard-guard-security' ); ?></p>
-					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-plugins" checked> <?php esc_html_e( 'Plugins', 'hard-guard-security' ); ?></label>
-					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-themes"> <?php esc_html_e( 'Themes', 'hard-guard-security' ); ?></label>
-					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-uploads"> <?php esc_html_e( 'Uploads', 'hard-guard-security' ); ?></label>
+					<p class="description"><?php esc_html_e( 'Choose one or more directories to scan recursively. The wp-content option includes must-use plugins, plugins, themes, uploads and other eligible files inside wp-content. Inactive plugins and themes are included. Uses Full Scan file detection and the same file limits, with an optional database scan using the checkbox above, and without a vulnerability scan.', 'hard-guard-security' ); ?></p>
+					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-plugins" autocomplete="off"> <?php esc_html_e( 'Plugins', 'hard-guard-security' ); ?></label>
+					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-themes" autocomplete="off"> <?php esc_html_e( 'Themes', 'hard-guard-security' ); ?></label>
+					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-uploads" autocomplete="off"> <?php esc_html_e( 'Uploads', 'hard-guard-security' ); ?></label>
+					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-wp-admin" autocomplete="off"> <code>wp-admin</code></label>
+					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-wp-content" autocomplete="off"> <code>wp-content</code></label>
+					<label class="wpguard-check"><input type="checkbox" id="wpguard-custom-wp-includes" autocomplete="off"> <code>wp-includes</code></label>
 					<button type="button" class="button button-secondary button-hero wpguard-scanner-start" data-scan-type="custom"><?php esc_html_e( 'Custom Scan', 'hard-guard-security' ); ?></button>
 				</fieldset>
 				<div class="wpguard-grid">
@@ -161,6 +168,7 @@ final class WPGUARD_Scanner_Admin {
 					<p><strong><?php esc_html_e( 'Current item:', 'hard-guard-security' ); ?></strong> <code id="wpguard-scanner-current-file"><?php echo esc_html( (string) ( $latest_status['current_file'] ?? '' ) ); ?></code></p>
 					<?php /* translators: %1$d, %2$d, %3$d: runtime value shown in this message. */ ?>
 					<p id="wpguard-scanner-counter"><?php echo 'database' === (string) ( $latest_status['type'] ?? '' ) ? esc_html( sprintf( __( '%1$d database rows checked; %2$d database findings.', 'hard-guard-security' ), (int) ( $latest_status['database_rows_scanned'] ?? 0 ), (int) ( $latest_status['database_findings_count'] ?? 0 ) ) ) : esc_html( sprintf( __( '%1$d of %2$d files checked; %3$d findings.', 'hard-guard-security' ), (int) ( $latest_status['processed_files'] ?? 0 ), (int) ( $latest_status['total_files'] ?? 0 ), (int) ( $latest_status['findings_count'] ?? 0 ) ) ); ?></p>
+					<p id="wpguard-scanner-exclusion-counter" <?php echo empty( $latest_status['exclusions_enabled'] ) ? 'hidden' : ''; ?>><?php echo esc_html( sprintf( __( '%1$d files skipped; %2$d directories skipped.', 'hard-guard-security' ), (int) ( $latest_status['files_skipped'] ?? 0 ), (int) ( $latest_status['directories_skipped'] ?? 0 ) ) ); ?></p>
 					<button type="button" class="button" id="wpguard-scanner-stop"><?php esc_html_e( 'Stop scan', 'hard-guard-security' ); ?></button>
 					<p id="wpguard-scanner-error" class="wpguard-scanner-error"></p>
 				</div>
@@ -188,6 +196,18 @@ final class WPGUARD_Scanner_Admin {
 						<?php if ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) : ?><div class="notice notice-warning inline"><p><?php esc_html_e( 'WP-Cron spawning is disabled on this site. Automatic scans require the server to invoke WordPress cron regularly.', 'hard-guard-security' ); ?></p></div><?php endif; ?>
 					<?php endif; ?>
 					<div class="wpguard-vulnerability-settings">
+						<h3><?php esc_html_e( 'Scan Exclusions', 'hard-guard-security' ); ?></h3>
+						<label class="wpguard-check"><input type="checkbox" name="scanner_exclusions_enabled" value="1" <?php checked( ! empty( $settings['scanner_exclusions_enabled'] ) ); ?>> <?php esc_html_e( 'Enable scan exclusions', 'hard-guard-security' ); ?></label>
+						<p><label for="wpguard-skip-extensions"><?php esc_html_e( 'Skip files with the following extensions:', 'hard-guard-security' ); ?></label></p>
+						<textarea class="large-text" rows="2" maxlength="8192" id="wpguard-skip-extensions" name="scanner_skip_extensions"><?php echo esc_textarea( (string) ( $settings['scanner_skip_extensions'] ?? WPGUARD_Scanner::DEFAULT_SKIP_EXTENSIONS ) ); ?></textarea>
+						<p class="description"><?php esc_html_e( 'Comma-separated extensions. Only supported non-code types are accepted. Supported images and PDFs must pass a basic content check before exclusion. PHP, scripts, server configuration and other critical types cannot be excluded by extension.', 'hard-guard-security' ); ?></p>
+						<p><label for="wpguard-skip-directories"><?php esc_html_e( 'Skip directories with the following names or relative paths:', 'hard-guard-security' ); ?></label></p>
+						<textarea class="large-text" rows="2" maxlength="8192" id="wpguard-skip-directories" name="scanner_skip_directories" placeholder="cache, backups, wp-content/upgrade"><?php echo esc_textarea( (string) ( $settings['scanner_skip_directories'] ?? '' ) ); ?></textarea>
+						<p class="description"><?php esc_html_e( 'Comma-separated exact directory names or WordPress-root-relative paths (case-sensitive). No wildcards or absolute paths. The WordPress root, wp-admin, wp-content and wp-includes cannot be excluded in their entirety.', 'hard-guard-security' ); ?></p>
+						<div class="notice notice-warning inline"><p><?php esc_html_e( 'Excluded directories and their contents are not scanned for malware, even in Custom Scan. Exclusions can hide threats, including PHP files inside excluded directories. File Integrity, Server Rules Guard, database and vulnerability checks are unaffected. Settings apply to new scans only.', 'hard-guard-security' ); ?></p></div>
+						<p><button type="submit" class="button" name="scanner_restore_exclusions" value="1"><?php esc_html_e( 'Restore exclusion defaults', 'hard-guard-security' ); ?></button></p>
+					</div>
+					<div class="wpguard-vulnerability-settings">
 						<h3><?php esc_html_e( 'Vulnerability monitoring', 'hard-guard-security' ); ?></h3>
 						<label class="wpguard-check"><input type="checkbox" name="vulnerability_monitor_enabled" value="1" <?php checked( ! empty( $settings['vulnerability_monitor_enabled'] ) ); ?>> <?php esc_html_e( 'Check vulnerabilities and outdated components during Full Scan and Automatic Scan', 'hard-guard-security' ); ?></label>
 						<label class="wpguard-check"><input type="checkbox" name="vulnerability_db_auto_update" value="1" <?php checked( ! empty( $settings['vulnerability_db_auto_update'] ) ); ?>> <?php esc_html_e( 'Automatically download the signed vulnerability database every 12 hours', 'hard-guard-security' ); ?></label>
@@ -205,13 +225,14 @@ final class WPGUARD_Scanner_Admin {
 						<?php if ( ! empty( $vulnerability_db_status['version_sources'] ) && is_array( $vulnerability_db_status['version_sources'] ) ) : ?>
 							<p class="description"><strong><?php esc_html_e( 'Version index source:', 'hard-guard-security' ); ?></strong> <?php $version_source_labels = array(); foreach ( $vulnerability_db_status['version_sources'] as $source ) { if ( ! is_array( $source ) ) { continue; } $name = sanitize_text_field( (string) ( $source['name'] ?? '' ) ); if ( '' !== $name ) { $version_source_labels[] = $name; } } echo esc_html( implode( '; ', $version_source_labels ) ); ?>.</p>
 						<?php endif; ?>
-						<p><a class="button" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=wpguard_vulnerability_db_update' ), 'wpguard_vulnerability_db_update' ) ); ?>"><?php esc_html_e( 'Update vulnerability database now', 'hard-guard-security' ); ?></a></p>
+						<p><button type="submit" class="button" form="wpguard-vulnerability-update-form"><?php esc_html_e( 'Update vulnerability database now', 'hard-guard-security' ); ?></button></p>
 					</div>
 					<label class="wpguard-check"><input type="checkbox" name="scanner_notify_findings" value="1" <?php checked( ! empty( $settings['scanner_notify_findings'] ) ); ?>> <?php esc_html_e( 'Send an email after a completed scan reaches the selected severity', 'hard-guard-security' ); ?></label>
 					<label><?php esc_html_e( 'Notification threshold', 'hard-guard-security' ); ?><select name="scanner_notify_severity"><option value="high" <?php selected( (string) ( $settings['scanner_notify_severity'] ?? 'high' ), 'high' ); ?>><?php esc_html_e( 'High or Critical', 'hard-guard-security' ); ?></option><option value="critical" <?php selected( (string) ( $settings['scanner_notify_severity'] ?? 'high' ), 'critical' ); ?>><?php esc_html_e( 'Critical only', 'hard-guard-security' ); ?></option></select></label>
 					<p class="description"><?php esc_html_e( 'Scanner alerts use the existing Hard Guard Security email/SMTP configuration and require Email notifications to be enabled in Settings.', 'hard-guard-security' ); ?></p>
 					<?php submit_button( __( 'Save scanner settings', 'hard-guard-security' ) ); ?>
 				</form>
+				<form id="wpguard-vulnerability-update-form" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>"><input type="hidden" name="action" value="wpguard_vulnerability_db_update"><?php wp_nonce_field( 'wpguard_vulnerability_db_update' ); ?></form>
 			</div>
 
 			<?php if ( $scan ) : ?>
@@ -219,6 +240,11 @@ final class WPGUARD_Scanner_Admin {
 				<?php /* translators: %d: runtime value shown in this message. */ ?>
 				<h2><?php echo esc_html( sprintf( __( 'Results for scan #%d', 'hard-guard-security' ), (int) $scan->id ) ); ?></h2>
 				<p><strong><?php esc_html_e( 'Type:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( WPGUARD_Scanner::scan_display_label( $scan ) ); ?> &nbsp; <strong><?php esc_html_e( 'Run:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( WPGUARD_Scanner::scan_trigger_label( $scan ) ); ?> &nbsp; <strong><?php esc_html_e( 'Status:', 'hard-guard-security' ); ?></strong> <?php echo esc_html( WPGUARD_Scanner::scan_status_label( (string) $scan->status ) ); ?> &nbsp; <strong><?php esc_html_e( 'Started (UTC):', 'hard-guard-security' ); ?></strong> <?php echo esc_html( (string) $scan->started_at ); ?></p>
+				<?php if ( ! empty( $scan_context['scan_exclusions']['enabled'] ) ) : ?>
+					<div class="notice notice-warning inline"><p><strong><?php esc_html_e( 'Scan exclusions were enabled.', 'hard-guard-security' ); ?></strong> <?php echo esc_html( sprintf( __( '%1$d files skipped; %2$d directories skipped.', 'hard-guard-security' ), (int) ( $scan_context['files_skipped'] ?? 0 ), (int) ( $scan_context['directories_skipped'] ?? 0 ) ) ); ?></p>
+					<p><?php esc_html_e( 'Excluded extensions:', 'hard-guard-security' ); ?> <code><?php echo esc_html( implode( ', ', (array) ( $scan_context['scan_exclusions']['extensions'] ?? array() ) ) ?: '—' ); ?></code><br><?php esc_html_e( 'Excluded directories:', 'hard-guard-security' ); ?> <code><?php echo esc_html( implode( ', ', (array) ( $scan_context['scan_exclusions']['directories'] ?? array() ) ) ?: '—' ); ?></code></p>
+					<p class="description"><?php esc_html_e( 'File counts cover eligible files skipped by extension outside excluded directories. Descendants of skipped directories are not counted individually.', 'hard-guard-security' ); ?></p></div>
+				<?php endif; ?>
 				<?php if ( 'failed' === (string) $scan->status && '' !== trim( (string) $scan->error_message ) ) : ?>
 					<div class="notice notice-error inline wpguard-scan-failure"><p><strong><?php esc_html_e( 'Scan failed:', 'hard-guard-security' ); ?></strong></p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px;"><?php echo esc_html( (string) $scan->error_message ); ?></pre></div>
 				<?php endif; ?>
@@ -336,7 +362,7 @@ final class WPGUARD_Scanner_Admin {
 
 			<div class="wpguard-panel">
 				<h2><?php esc_html_e( 'Quarantine', 'hard-guard-security' ); ?></h2>
-				<p><?php esc_html_e( 'Quarantined files are renamed to a non-executable extension and stored in a protected directory. Hard Guard Security does not delete them automatically.', 'hard-guard-security' ); ?></p>
+				<p><?php esc_html_e( 'New quarantine files require a private owner-only directory outside known public web roots. Legacy public quarantine files are not automatically restored or migrated. Review them with hosting tools. Hard Guard Security does not delete them automatically.', 'hard-guard-security' ); ?></p>
 				<div class="wpguard-table-wrap"><table class="widefat striped"><thead><tr><th>ID</th><th><?php esc_html_e( 'Original path', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Date', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Status', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Action', 'hard-guard-security' ); ?></th></tr></thead><tbody>
 				<?php if ( empty( $quarantine ) ) : ?><tr><td colspan="5"><?php esc_html_e( 'Quarantine is empty.', 'hard-guard-security' ); ?></td></tr><?php else : foreach ( $quarantine as $item ) : ?><tr><td><?php echo esc_html( (string) $item->id ); ?></td><td><code><?php echo esc_html( (string) $item->original_path ); ?></code></td><td><?php echo esc_html( (string) $item->quarantined_at ); ?></td><td><?php echo esc_html( WPGUARD_Scanner::quarantine_status_label( (string) $item->status ) ); ?></td><td><?php if ( 'quarantined' === (string) $item->status ) : ?><button type="button" class="button wpguard-scanner-restore" data-quarantine-id="<?php echo esc_attr( (string) $item->id ); ?>"><?php esc_html_e( 'Restore', 'hard-guard-security' ); ?></button><?php else : ?>—<?php endif; ?></td></tr><?php endforeach; endif; ?>
 				</tbody></table></div>
@@ -470,8 +496,11 @@ final class WPGUARD_Scanner_Admin {
 		if ( ! in_array( $bulk_action, array( 'false_positive', 'ignore_hash', 'quarantine' ), true ) ) {
 			wp_send_json_error( array( 'error' => __( 'The selected scanner action is not supported.', 'hard-guard-security' ) ), 400 );
 		}
+		if ( 'quarantine' === $bulk_action && ! WPGUARD_Scanner::quarantine_allowed() ) {
+			wp_send_json_error( array( 'error' => __( 'Quarantine file modifications are blocked by WordPress policy or your permissions.', 'hard-guard-security' ) ), 403 );
+		}
 		if ( 'quarantine' === $bulk_action && ! $this->verify_current_password() ) {
-			wp_send_json_error( array( 'error' => __( 'The current administrator password is incorrect.', 'hard-guard-security' ) ), 403 );
+			wp_send_json_error( array( 'error' => __( 'The current administrator password is incorrect or the temporary password attempt limit was reached. Retry in 5 minutes.', 'hard-guard-security' ) ), 403 );
 		}
 
 		$succeeded = array();
@@ -511,8 +540,9 @@ final class WPGUARD_Scanner_Admin {
 
 	public function ajax_quarantine(): void {
 		$this->guard_ajax();
+		if ( ! WPGUARD_Scanner::quarantine_allowed() ) { wp_send_json_error( array( 'error' => __( 'Quarantine file modifications are blocked by WordPress policy or your permissions.', 'hard-guard-security' ) ), 403 ); }
 		if ( ! $this->verify_current_password() ) {
-			wp_send_json_error( array( 'error' => __( 'The current administrator password is incorrect.', 'hard-guard-security' ) ), 403 );
+			wp_send_json_error( array( 'error' => __( 'The current administrator password is incorrect or the temporary password attempt limit was reached. Retry in 5 minutes.', 'hard-guard-security' ) ), 403 );
 		}
 		$result = WPGUARD_Scanner::quarantine_finding( absint( $_POST['finding_id'] ?? 0 ), get_current_user_id() );
 		isset( $result['error'] ) ? wp_send_json_error( $result, 400 ) : wp_send_json_success( $result );
@@ -520,17 +550,33 @@ final class WPGUARD_Scanner_Admin {
 
 	public function ajax_restore(): void {
 		$this->guard_ajax();
+		if ( ! WPGUARD_Scanner::quarantine_allowed() ) { wp_send_json_error( array( 'error' => __( 'Quarantine file modifications are blocked by WordPress policy or your permissions.', 'hard-guard-security' ) ), 403 ); }
 		if ( ! $this->verify_current_password() ) {
-			wp_send_json_error( array( 'error' => __( 'The current administrator password is incorrect.', 'hard-guard-security' ) ), 403 );
+			wp_send_json_error( array( 'error' => __( 'The current administrator password is incorrect or the temporary password attempt limit was reached. Retry in 5 minutes.', 'hard-guard-security' ) ), 403 );
 		}
 		$result = WPGUARD_Scanner::restore_quarantine( absint( $_POST['quarantine_id'] ?? 0 ), get_current_user_id() );
 		isset( $result['error'] ) ? wp_send_json_error( $result, 400 ) : wp_send_json_success( $result );
 	}
 
 	public function save_settings(): void {
+		WPGUARD_Auth_Guard::require_post();
 		$this->guard();
 		check_admin_referer( 'wpguard_scanner_save_settings' );
 		$settings = WPGUARD_Settings::get_all();
+		$restore_exclusions = isset( $_POST['scanner_restore_exclusions'] );
+		$exclusions = WPGUARD_Scanner::sanitize_scan_exclusions( $restore_exclusions ? WPGUARD_Settings::defaults() : array(
+			'scanner_exclusions_enabled' => isset( $_POST['scanner_exclusions_enabled'] ) ? 1 : 0,
+			'scanner_skip_extensions' => wp_unslash( $_POST['scanner_skip_extensions'] ?? '' ),
+			'scanner_skip_directories' => wp_unslash( $_POST['scanner_skip_directories'] ?? '' ),
+		) );
+		$settings['scanner_exclusions_enabled'] = $exclusions['enabled'] ? 1 : 0;
+		$settings['scanner_skip_extensions'] = implode( ',', $exclusions['extensions'] );
+		$settings['scanner_skip_directories'] = implode( ',', $exclusions['directories'] );
+		if ( $restore_exclusions ) {
+			WPGUARD_Settings::update( $settings );
+			wp_safe_redirect( admin_url( 'admin.php?page=wpguard-scanner&settings_saved=1' ) );
+			exit;
+		}
 		$settings['scanner_max_file_mb'] = max( 1, min( 50, absint( $_POST['scanner_max_file_mb'] ?? 5 ) ) );
 		$settings['scanner_quick_recent_days'] = max( 1, min( 365, absint( $_POST['scanner_quick_recent_days'] ?? 30 ) ) );
 		$mode = isset( $_POST['scanner_schedule_mode'] ) ? sanitize_key( wp_unslash( $_POST['scanner_schedule_mode'] ) ) : 'manual';
@@ -545,12 +591,13 @@ final class WPGUARD_Scanner_Admin {
 		WPGUARD_Settings::update( $settings );
 		WPGUARD_Scanner_Scheduler::sync( $settings, true );
 		if ( ! empty( $settings['vulnerability_monitor_enabled'] ) && ! empty( $settings['vulnerability_db_auto_update'] ) ) { WPGUARD_Vulnerability_DB::ensure_schedule(); } else { WPGUARD_Vulnerability_DB::clear_schedule(); }
-		wp_safe_redirect( admin_url( 'admin.php?page=wpguard-scanner&settings_saved=1' ) );
+		wp_safe_redirect( admin_url( 'admin.php?page=wpguard-scanner&settings_saved=1' . ( $exclusions['invalid'] ? '&exclusions_invalid=1' : '' ) ) );
 		exit;
 	}
 
 
 	public function update_vulnerability_db(): void {
+		WPGUARD_Auth_Guard::require_post();
 		$this->guard();
 		check_admin_referer( 'wpguard_vulnerability_db_update' );
 		$result = WPGUARD_Vulnerability_DB::update_now();
@@ -582,6 +629,7 @@ final class WPGUARD_Scanner_Admin {
 	}
 
 	public function clear_results(): void {
+		WPGUARD_Auth_Guard::require_post();
 		$this->guard();
 		$scan_id = absint( $_POST['scan_id'] ?? 0 );
 		check_admin_referer( 'wpguard_scanner_clear_results_' . $scan_id );
@@ -594,6 +642,7 @@ final class WPGUARD_Scanner_Admin {
 	}
 
 	public function clear_history(): void {
+		WPGUARD_Auth_Guard::require_post();
 		$this->guard();
 		check_admin_referer( 'wpguard_scanner_clear_history' );
 		$result = WPGUARD_Scanner::clear_scan_history();
@@ -649,6 +698,7 @@ final class WPGUARD_Scanner_Admin {
 	}
 
 	private function guard_ajax(): void {
+		if ( 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) { wp_send_json_error( array( 'error' => __( 'POST required.', 'hard-guard-security' ) ), 405 ); }
 		check_ajax_referer( 'wpguard_scanner', 'nonce' );
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( array( 'error' => __( 'You do not have permission to manage Hard Guard Security Scanner.', 'hard-guard-security' ) ), 403 );
@@ -656,8 +706,14 @@ final class WPGUARD_Scanner_Admin {
 	}
 
 	private function verify_current_password(): bool {
-		$password = isset( $_POST['password'] ) ? (string) wp_unslash( $_POST['password'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Passwords must not be altered before wp_check_password().
+		$password = isset( $_POST['password'] ) && is_string( $_POST['password'] ) ? wp_unslash( $_POST['password'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Passwords must not be altered before wp_check_password().
 		$user = wp_get_current_user();
-		return '' !== $password && $user->exists() && wp_check_password( $password, $user->user_pass, $user->ID );
+		if ( ! WPGUARD_Scanner::quarantine_allowed() || ! $user->exists() ) { return false; }
+		$key = 'wpguard_quarantine_auth_' . (int) $user->ID;
+		$attempts = (int) get_transient( $key );
+		if ( $attempts >= 5 ) { return false; }
+		if ( '' === $password || strlen( $password ) > 4096 || ! wp_check_password( $password, $user->user_pass, $user->ID ) ) { set_transient( $key, $attempts + 1, 300 ); return false; }
+		delete_transient( $key );
+		return true;
 	}
 }

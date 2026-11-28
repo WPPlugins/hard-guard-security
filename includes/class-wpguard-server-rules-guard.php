@@ -409,6 +409,11 @@ final class WPGUARD_Server_Rules_Guard {
 				}
 			}
 		}
+		$whitelist_offset = self::script_whitelist_offset( $content );
+		if ( false !== $whitelist_offset ) {
+			$rules[] = array( 'code' => 'htaccess_malicious_script_whitelist', 'label' => __( '.htaccess denies broad script access but publicly grants access to a list of unusual PHP filenames.', 'hard-guard-security' ), 'score' => 100 );
+			$first_offset = null === $first_offset ? $whitelist_offset : min( $first_offset, $whitelist_offset );
+		}
 		$offset = null === $first_offset ? 0 : $first_offset;
 		$line = 1 + substr_count( substr( $content, 0, $offset ), "\n" );
 		$excerpt = empty( $rules ) ? '' : self::htaccess_excerpt( $content, $offset );
@@ -541,6 +546,8 @@ final class WPGUARD_Server_Rules_Guard {
 
 	public static function htaccess_rule_label( string $code ): string {
 		switch ( $code ) {
+			case 'htaccess_malicious_script_whitelist':
+				return __( '.htaccess denies broad script access but publicly grants access to a list of unusual PHP filenames.', 'hard-guard-security' );
 			case 'htaccess_php_media_handler':
 				return __( 'PHP/CGI execution enabled for a static or media file extension', 'hard-guard-security' );
 			case 'htaccess_auto_prepend_append':
@@ -731,6 +738,40 @@ final class WPGUARD_Server_Rules_Guard {
 			}
 		}
 
+		return false;
+	}
+
+
+	/** Identify broad script denial followed by explicit multi-file PHP exceptions. */
+	private static function script_whitelist_offset( string $content ) {
+		$source = preg_replace_callback( '/^[\t ]*#[^\r\n]*/m', static function ( $m ) { return str_repeat( ' ', strlen( $m[0] ) ); }, $content );
+		if ( ! is_string( $source ) || ! preg_match_all( '~<FilesMatch\s+([\'\"])([^\r\n]*?)\1\s*>(.*?)</FilesMatch\s*>~is', $source, $blocks, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) { return false; }
+		$denied = false;
+		foreach ( $blocks as $block ) {
+			$selector = $block[2][0];
+			$body = $block[3][0];
+			// Limit the broad-deny recognizer to extension selectors, not named PHP files.
+			if ( preg_match( '~^\^?(?:\\\\?\.)?(?:\((?:\?:)?(?:[a-z0-9]+\|)*php(?:\|[a-z0-9]+)*\)|php)\$$~i', $selector ) && preg_match( '~^[\t ]*(?:Deny\s+from\s+all|Require\s+all\s+denied)\b~im', $body ) ) {
+				$denied = true;
+				continue;
+			}
+			if ( ! $denied || ! preg_match( '~^[\t ]*(?:Allow\s+from\s+all|Require\s+all\s+granted)\b~im', $body ) || ! preg_match( '~^\^\((?:\?:)?(.+)\)\$$~D', $selector, $names ) ) { continue; }
+			$files = explode( '|', $names[1] );
+			$unusual = array();
+			foreach ( $files as $file ) {
+				if ( ! preg_match( '~^[a-z0-9_-]+\\\\?\.php$~iD', $file ) ) { continue; }
+				$name = strtolower( str_replace( '\\', '', $file ) );
+				// Do not flag a normal allowlist of standard WordPress entry points.
+				if ( ! in_array( $name, array( 'index.php', 'wp-login.php', 'wp-cron.php', 'xmlrpc.php', 'wp-comments-post.php', 'wp-signup.php', 'wp-activate.php', 'wp-trackback.php', 'wp-mail.php', 'admin.php', 'admin-ajax.php', 'admin-post.php', 'async-upload.php' ), true ) ) { $unusual[ $name ] = true; }
+			}
+			// Small custom application allowlists can be legitimate. Require a larger
+			// set of nonstandard PHP names or a deceptive WordPress-like spelling.
+			$lookalike = false;
+			foreach ( array_keys( $unusual ) as $name ) {
+				if ( preg_match( '~^wp-[a-z0-9_-]*[01][a-z0-9_-]*\.php$~i', $name ) ) { $lookalike = true; break; }
+			}
+			if ( count( $unusual ) >= 4 || ( count( $unusual ) >= 2 && $lookalike ) ) { return (int) $block[0][1]; }
+		}
 		return false;
 	}
 

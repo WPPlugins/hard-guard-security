@@ -28,9 +28,10 @@ final class WPGUARD_Plugin {
 		WPGUARD_System_Tweaks::enforce_runtime_settings();
 		WPGUARD_Server_Rules_Guard::hooks();
 		WPGUARD_Server_Rules_Guard::sync_schedule();
-		( new WPGUARD_Rate_Limiter() )->hooks();
-		( new WPGUARD_Turnstile() )->hooks();
 		WPGUARD_Two_Factor::instance()->hooks();
+		( new WPGUARD_Rate_Limiter() )->hooks();
+		add_action( 'wpguard_daily_cleanup', array( 'WPGUARD_Auth_Guard', 'cleanup' ) );
+		( new WPGUARD_Turnstile() )->hooks();
 		WPGUARD_Application_Passwords::instance()->hooks();
 		( new WPGUARD_Login_URL() )->hooks();
 		( new WPGUARD_Hardening() )->hooks();
@@ -101,7 +102,7 @@ final class WPGUARD_Plugin {
 		}
 		$content = '<p>' . esc_html__( 'Hard Guard Security does not send telemetry, usage statistics, scan results, website files, or installed software inventory to the plugin author. When Vulnerability Monitoring is enabled, it can download the public signed threat-intelligence database from the Hard Guard feed server; the server can receive ordinary connection metadata such as the requesting IP address, request time, requested URL, HTTP headers, and the Hard-Guard-Security User-Agent.', 'hard-guard-security' ) . '</p>';
 		$content .= '<p>' . esc_html__( 'Hard Guard Security stores security and administrative Audit Log events in the local WordPress database. Depending on enabled Audit Log categories, records can include login results, IP addresses, usernames, user and role changes, software updates, content actions, request paths without query strings, event time and technical context. Known password, token, nonce, cookie, authorization and API-key fields are redacted before storage. The configured severity-specific retention periods and maximum-event limit control automatic deletion.', 'hard-guard-security' ) . '</p>';
-		$content .= '<p>' . esc_html__( 'The Active Sessions screen reads existing WordPress login-session metadata only when an authorized administrator opens that screen. The Live Traffic screen is also on-demand: while it is open, Hard Guard Security temporarily receives short browser heartbeats containing the resolved visitor IP address, logged-in WordPress user identity when applicable, current page path, user agent and last-seen time. Live Traffic data is temporary, is not added to the Audit Log, and stops being collected shortly after the monitoring screen is closed. Sensitive query-parameter names such as passwords, tokens, nonces and API keys are redacted.', 'hard-guard-security' ) . '</p>';
+		$content .= '<p>' . esc_html__( 'The Active Sessions screen reads existing WordPress login-session metadata only when an authorized administrator opens that screen. The Live Traffic screen is also on-demand: while it is open, Hard Guard Security temporarily receives short browser heartbeats containing the resolved visitor IP address, logged-in WordPress user identity when applicable, current page path, user agent and last-seen time. Live Traffic data is temporary, is not added to the Audit Log, and stops being collected shortly after the monitoring screen is closed. Visitors expire from the display after 75 seconds; expired temporary database records are deleted during monitoring or scheduled cleanup, which may be delayed if WP-Cron is not running. Sensitive query-parameter names such as passwords, tokens, nonces and API keys are redacted.', 'hard-guard-security' ) . '</p>';
 		$content .= '<p>' . esc_html__( 'When Cloudflare Turnstile is enabled, the browser loads a Cloudflare script and a validation token, IP address and related request data are sent to Cloudflare for verification.', 'hard-guard-security' ) . '</p>';
 		$turnstile_addendum_link = '<a href="' . esc_url( 'https://www.cloudflare.com/turnstile-privacy-policy/' ) . '" target="_blank" rel="noopener noreferrer">' . esc_html__( 'Turnstile Privacy Addendum', 'hard-guard-security' ) . '</a>';
 		/* translators: %s: Link to Cloudflare's Turnstile Privacy Addendum. */

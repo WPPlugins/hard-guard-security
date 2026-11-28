@@ -10,7 +10,7 @@ final class WPGUARD_Rate_Limiter {
 	public function hooks(): void {
 		add_filter( 'authenticate', array( $this, 'pre_authenticate' ), 5, 3 );
 		add_filter( 'authenticate', array( $this, 'count_failed_authentication' ), 98, 3 );
-		add_filter( 'authenticate', array( $this, 'login_succeeded' ), 100, 3 );
+		add_filter( 'authenticate', array( $this, 'login_succeeded' ), PHP_INT_MAX, 3 );
 		add_action( 'init', array( $this, 'block_locked_entry_request' ), -100 );
 		add_action( 'login_init', array( $this, 'block_locked_login_page' ), -100 );
 	}

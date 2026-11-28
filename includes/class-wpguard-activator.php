@@ -485,8 +485,10 @@ final class WPGUARD_Activator {
 		WPGUARD_Server_Rules_Guard::remove_upload_shield();
 		WPGUARD_System_Tweaks::remove_managed_rules();
 		WPGUARD_SSL::remove_redirect_rules();
-		delete_option( 'wpguard_live_traffic_monitor' );
-		delete_transient( 'wpguard_live_traffic_visitors' );
+		if ( ! class_exists( 'WPGUARD_Live_Traffic' ) ) {
+			require_once WPGUARD_DIR . 'includes/class-wpguard-live-traffic.php';
+		}
+		WPGUARD_Live_Traffic::clear();
 		delete_option( 'rewrite_rules' );
 	}
 

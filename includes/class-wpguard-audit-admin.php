@@ -208,7 +208,7 @@ final class WPGUARD_Audit_Admin {
 			</div>
 			<section class="wpguard-panel">
 				<div class="wpguard-live-heading">
-					<div><h2><?php esc_html_e( 'Visitors viewing the website now', 'hard-guard-security' ); ?></h2><p><?php esc_html_e( 'Live monitoring runs only while this tab remains open. After you leave the tab, collection stops automatically within about 40 seconds and no Live Traffic history is kept.', 'hard-guard-security' ); ?></p></div>
+					<div><h2><?php esc_html_e( 'Visitors viewing the website now', 'hard-guard-security' ); ?></h2><p><?php esc_html_e( 'Live monitoring runs only while this tab remains open. After you leave the tab, collection stops automatically within about 40 seconds. The last 75 seconds of activity are displayed (up to 250 visitors); expired temporary records are removed by scheduled cleanup. No Audit Log history is kept.', 'hard-guard-security' ); ?></p></div>
 					<span class="wpguard-live-status" data-live-status><?php esc_html_e( 'Starting…', 'hard-guard-security' ); ?></span>
 				</div>
 				<p class="description"><?php esc_html_e( 'Visitors appear after they load or navigate to a WordPress-rendered page while monitoring is active. Full-page caches or reverse proxies can bypass WordPress, so some cached page views may not appear. Sensitive query parameters are redacted.', 'hard-guard-security' ); ?></p>
@@ -1077,7 +1077,7 @@ final class WPGUARD_Audit_Admin {
 	private function guard( string $capability ): void {
 		if ( ! current_user_can( $capability ) ) { wp_die( esc_html__( 'You do not have permission to access this Audit Log section.', 'hard-guard-security' ) ); }
 	}
-	private function post_guard( string $nonce, string $capability ): void { $this->guard( $capability ); check_admin_referer( $nonce ); }
+	private function post_guard( string $nonce, string $capability ): void { WPGUARD_Auth_Guard::require_post(); $this->guard( $capability ); check_admin_referer( $nonce ); }
 
 	private function redirect_notice( string $type, string $message, string $tab ): void {
 		set_transient( 'wpguard_audit_notice_' . get_current_user_id(), array( 'type' => $type, 'message' => $message ), 60 );

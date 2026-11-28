@@ -3,7 +3,7 @@
  * Plugin Name: Hard Guard Security
  * Plugin URI: https://github.com/endriu7777/WP-Hard-Guard
  * Description: Login protection, 2FA, audit logs, local malware scanning, vulnerability monitoring, antispam, SSL diagnostics, and WordPress hardening.
- * Version: 1.18.14.15
+ * Version: 1.18.14.27
  * Requires at least: 7.0
  * Requires PHP: 7.4
  * Author: Andrzej Kupis
@@ -97,7 +97,7 @@ if ( defined( 'WPGUARD_VERSION' ) || defined( 'WPGUARD_FILE' ) || class_exists( 
 	return;
 }
 
-define( 'WPGUARD_VERSION', '1.18.14.15' );
+define( 'WPGUARD_VERSION', '1.18.14.27' );
 define( 'WPGUARD_FILE', __FILE__ );
 define( 'WPGUARD_DIR', plugin_dir_path( __FILE__ ) );
 define( 'WPGUARD_URL', plugin_dir_url( __FILE__ ) );
@@ -128,6 +128,7 @@ require_once WPGUARD_DIR . 'includes/class-wpguard-mailer.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-notifications.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-db-admin-monitor.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-totp.php';
+require_once WPGUARD_DIR . 'includes/class-wpguard-auth-guard.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-two-factor.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-application-passwords.php';
 require_once WPGUARD_DIR . 'includes/class-wpguard-event-registry.php';
@@ -141,7 +142,7 @@ $wpguard_live_monitor = get_option( 'wpguard_live_traffic_monitor', '' );
 $wpguard_live_monitor_active = is_array( $wpguard_live_monitor )
 	&& ! empty( $wpguard_live_monitor['expires'] )
 	&& (int) $wpguard_live_monitor['expires'] >= time();
-if ( is_admin() || $wpguard_live_monitor_active ) {
+if ( is_admin() || wp_doing_cron() || $wpguard_live_monitor_active ) {
 	require_once WPGUARD_DIR . 'includes/class-wpguard-live-traffic.php';
 }
 unset( $wpguard_live_monitor, $wpguard_live_monitor_active );

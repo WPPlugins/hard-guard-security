@@ -122,6 +122,7 @@ final class WPGUARD_Event_Registry {
 			'mail_test_success'          => self::event( 'system', 'info', 'send_test_email', 'success', __( 'Test email sent', 'hard-guard-security' ), 'email' ),
 			'mail_test_failed'           => self::event( 'system', 'medium', 'send_test_email', 'failed', __( 'Test email failed', 'hard-guard-security' ), 'email' ),
 			'notification_mail_failed'   => self::event( 'system', 'high', 'send_notification', 'failed', __( 'Security notification could not be sent', 'hard-guard-security' ), 'email' ),
+			'file_repair_failed' => self::event( 'scanner', 'high', 'repair', 'failed', __( 'File Repair operation failed or was refused', 'hard-guard-security' ), 'file' ),
 			'file_repair_repair' => self::event( 'scanner', 'high', 'repair', 'success', __( 'File repaired from official source', 'hard-guard-security' ), 'file' ),
 			'file_repair_undo' => self::event( 'scanner', 'high', 'undo_repair', 'success', __( 'File repair undone', 'hard-guard-security' ), 'file' ),
 			'file_repair_discard' => self::event( 'scanner', 'medium', 'discard_repair_backup', 'success', __( 'File repair backup discarded', 'hard-guard-security' ), 'file' ),

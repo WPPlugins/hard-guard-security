@@ -17,6 +17,9 @@
 	var customPlugins = document.getElementById('wpguard-custom-plugins');
 	var customThemes = document.getElementById('wpguard-custom-themes');
 	var customUploads = document.getElementById('wpguard-custom-uploads');
+	var customWpAdmin = document.getElementById('wpguard-custom-wp-admin');
+	var customWpContent = document.getElementById('wpguard-custom-wp-content');
+	var customWpIncludes = document.getElementById('wpguard-custom-wp-includes');
 	var stopButton = document.getElementById('wpguard-scanner-stop');
 	var activeStartButton = null;
 	var activeStartButtonText = '';
@@ -122,8 +125,18 @@
 	}
 
 	function selectedCustomScope() {
-		return [customPlugins && customPlugins.checked ? 'plugins' : '', customThemes && customThemes.checked ? 'themes' : '', customUploads && customUploads.checked ? 'uploads' : ''].filter(Boolean).join('_');
+		return [customPlugins && customPlugins.checked ? 'plugins' : '', customThemes && customThemes.checked ? 'themes' : '', customUploads && customUploads.checked ? 'uploads' : '', customWpAdmin && customWpAdmin.checked ? 'wp-admin' : '', customWpContent && customWpContent.checked ? 'wp-content' : '', customWpIncludes && customWpIncludes.checked ? 'wp-includes' : ''].filter(Boolean).join('_');
 	}
+
+	function clearCustomSelection() {
+		[customPlugins, customThemes, customUploads, customWpAdmin, customWpContent, customWpIncludes].forEach(function (checkbox) {
+			if (checkbox) { checkbox.checked = false; }
+		});
+	}
+
+	// Start with an empty selection, even if the browser restores form state.
+	clearCustomSelection();
+	if (databaseScanCheckbox) { databaseScanCheckbox.checked = false; }
 
 	function setButtonsDisabled(disabled) {
 		Array.prototype.forEach.call(startButtons, function (button) {
@@ -135,6 +148,9 @@
 		if (customPlugins) { customPlugins.disabled = disabled; }
 		if (customThemes) { customThemes.disabled = disabled; }
 		if (customUploads) { customUploads.disabled = disabled; }
+		if (customWpAdmin) { customWpAdmin.disabled = disabled; }
+		if (customWpContent) { customWpContent.disabled = disabled; }
+		if (customWpIncludes) { customWpIncludes.disabled = disabled; }
 	}
 
 	function restoreStartButton() {
@@ -188,6 +204,11 @@
 			} else {
 				counter.textContent = String(status.processed_files || 0) + ' / ' + String(status.total_files || 0) + ' ' + config.messages.filesChecked + '; ' + String(status.findings_count || 0) + ' ' + config.messages.findings + '.';
 			}
+		}
+		var exclusionCounter = document.getElementById('wpguard-scanner-exclusion-counter');
+		if (exclusionCounter) {
+			exclusionCounter.hidden = !status.exclusions_enabled;
+			exclusionCounter.textContent = String(status.files_skipped || 0) + ' ' + config.messages.filesSkipped + '; ' + String(status.directories_skipped || 0) + ' ' + config.messages.directoriesSkipped + '.';
 		}
 		if (error) { error.textContent = status.error || ''; }
 		var lastStatus = document.getElementById('wpguard-scanner-last-status');
@@ -526,9 +547,11 @@
 					window.alert(config.messages.customSelection);
 					return;
 				}
+			} else {
+				clearCustomSelection();
 			}
 			showStartingState(button, type);
-			request('wpguard_scanner_start', {scan_type: type, custom_scope: customScope, database_scan: type === 'database' || (type !== 'custom' && databaseScanCheckbox && databaseScanCheckbox.checked) ? '1' : '0'}).then(function (status) {
+			request('wpguard_scanner_start', {scan_type: type, custom_scope: customScope, database_scan: type === 'database' || (databaseScanCheckbox && databaseScanCheckbox.checked) ? '1' : '0'}).then(function (status) {
 				continueRunningScan(status);
 			}).catch(function (error) {
 				var existingScanId = error.wpguardData ? parseInt(error.wpguardData.scan_id || '0', 10) : 0;

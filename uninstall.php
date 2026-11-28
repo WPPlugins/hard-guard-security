@@ -77,9 +77,13 @@ function wpguard_uninstall_is_safe_quarantine_file( string $path ): bool {
 	}
 
 	foreach ( wpguard_uninstall_quarantine_directories() as $directory ) {
-		if ( is_link( $directory ) ) {
+		clearstatcache( true );
+		$real = realpath( $directory );
+		if ( is_link( $directory ) || false === $real || wpguard_uninstall_normalize_path( $real ) !== wpguard_uninstall_normalize_path( $directory ) ) {
 			continue;
 		}
+		$st = @lstat( $path );
+		if ( ! is_array( $st ) || ( $st['mode'] & 0170000 ) !== 0100000 || 1 !== $st['nlink'] ) { continue; }
 		if ( wpguard_uninstall_normalize_path( dirname( $path ) ) === wpguard_uninstall_normalize_path( $directory ) ) {
 			return true;
 		}
@@ -193,6 +197,9 @@ function wpguard_uninstall_remove_managed_rules(): void {
  * Remove scheduled tasks and capabilities that must not survive plugin removal.
  */
 function wpguard_uninstall_remove_runtime_artifacts(): void {
+	// Temporary Live Traffic records are not historical data; clear even if other settings are retained.
+	require_once __DIR__ . '/includes/class-wpguard-live-traffic.php';
+	WPGUARD_Live_Traffic::clear();
 	wp_clear_scheduled_hook( 'wpguard_daily_cleanup' );
 	wp_clear_scheduled_hook( 'wpguard_db_admin_monitor_check' );
 	wp_clear_scheduled_hook( 'wpguard_scanner_automatic_start' );

@@ -28,7 +28,8 @@ final class WPGUARD_Application_Passwords {
 
 	public function hooks(): void {
 		add_filter( 'wp_is_application_passwords_available', array( $this, 'filter_globally_available' ), 20, 1 );
-		add_filter( 'wp_is_application_passwords_available_for_user', array( $this, 'filter_available_for_user' ), 20, 2 );
+		add_action( 'wp_authenticate_application_password_errors', array( $this, 'enforce_twofa_policy' ), PHP_INT_MAX, 2 );
+		add_filter( 'wp_is_application_passwords_available_for_user', array( $this, 'filter_available_for_user' ), PHP_INT_MAX, 2 );
 		add_action( 'wp_create_application_password', array( $this, 'created' ), 10, 4 );
 		add_action( 'wp_update_application_password', array( $this, 'updated' ), 10, 3 );
 		add_action( 'wp_delete_application_password', array( $this, 'deleted' ), 10, 2 );
@@ -54,9 +55,13 @@ final class WPGUARD_Application_Passwords {
 		return $available;
 	}
 
+	public function enforce_twofa_policy( WP_Error $errors, WP_User $user ): void {
+		if ( WPGUARD_Two_Factor::protects_user( $user ) ) { $errors->add( 'wpguard_2fa_application_password', __( 'Application Passwords are disabled for accounts protected by 2FA.', 'hard-guard-security' ) ); }
+	}
+
 	/** @param WP_User $user */
 	public function filter_available_for_user( bool $available, $user ): bool {
-		if ( ! $available || ! $user instanceof WP_User ) {
+		if ( ! $available || ! $user instanceof WP_User || WPGUARD_Two_Factor::protects_user( $user ) ) {
 			return false;
 		}
 
@@ -302,6 +307,7 @@ final class WPGUARD_Application_Passwords {
 					<p class="description"><?php esc_html_e( 'For never-used credentials, inactivity is counted from creation. For used credentials, it is counted from the last-use timestamp maintained by WordPress. Automatic revocation is disabled by default.', 'hard-guard-security' ); ?></p>
 					<?php if ( empty( $settings['notifications_enabled'] ) ) : ?><p class="notice notice-info inline"><?php esc_html_e( 'The alert choices are saved, but email delivery remains inactive until Email notifications are enabled in Hard Guard Security → Settings.', 'hard-guard-security' ); ?></p><?php endif; ?>
 				</div>
+				<p class="description"><?php esc_html_e( 'Application Passwords are blocked for accounts protected by 2FA, regardless of this policy.', 'hard-guard-security' ); ?></p><label><?php esc_html_e( 'Current WordPress password', 'hard-guard-security' ); ?><input type="password" name="current_password" autocomplete="current-password" required></label>
 				<?php submit_button( __( 'Save Application Password policy', 'hard-guard-security' ) ); ?>
 			</form>
 
@@ -476,6 +482,7 @@ final class WPGUARD_Application_Passwords {
 
 	public function save_settings(): void {
 		$this->guard_post( 'wpguard_save_application_passwords' );
+		WPGUARD_Auth_Guard::require_password();
 		$old = WPGUARD_Settings::get_all();
 		$new = self::sanitize_settings( $_POST, $old, false ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		WPGUARD_Settings::update( $new );
@@ -486,6 +493,7 @@ final class WPGUARD_Application_Passwords {
 	}
 
 	public function revoke_one(): void {
+		WPGUARD_Auth_Guard::require_post();
 		$this->guard();
 		$user_id = isset( $_POST['user_id'] ) ? absint( $_POST['user_id'] ) : 0;
 		$uuid    = isset( $_POST['uuid'] ) ? sanitize_text_field( wp_unslash( $_POST['uuid'] ) ) : '';
@@ -505,6 +513,7 @@ final class WPGUARD_Application_Passwords {
 	}
 
 	public function revoke_all(): void {
+		WPGUARD_Auth_Guard::require_post();
 		$this->guard();
 		$user_id = isset( $_POST['user_id'] ) ? absint( $_POST['user_id'] ) : 0;
 		check_admin_referer( 'wpguard_revoke_all_application_passwords_' . $user_id );
@@ -652,6 +661,7 @@ final class WPGUARD_Application_Passwords {
 
 	private function guard_post( string $nonce_action ): void {
 		$this->guard();
+		WPGUARD_Auth_Guard::require_post();
 		check_admin_referer( $nonce_action );
 	}
 

@@ -1,3 +1,28 @@
+= 1.18.14.38 =
+* Malware Scanner: Large File Message Clarity Update. Clarify successful memory-efficient windowed analysis of all bytes and verified integrity while retaining the note that some whole-file context checks may be limited. No changes to detection rules, scan status logic or Behavioural Heuristics Engine 3.3.4.
+
+= 1.18.14.37 =
+* Malware Scanner: Scan Status & Reporting Clarity Update. Completed with large files identifies successful verified all-byte windowed analysis without other coverage failures. Actual missing, partial or unverified content still reports Completed with limitations; unfinished stages remain Incomplete. Windowed analysis does not guarantee whole-file context.
+* Separate large-file and actual-limitation details and paginated paths. Preserve metadata-only and legacy history reporting. Behavioural Heuristics Engine 3.3.4 unchanged; no additional file reads, new tables or external dependencies.
+
+= 1.18.14.36 =
+* Malware Scanner: Coverage Reporting Precision Update (Behavioural Heuristics Engine 3.3.4 unchanged). Distinguish all-byte windowed analysis, partial/skipped/unverified content, metadata-only, missing and unreadable files. Retain conservative completion status and all existing detection rules.
+* Show paginated metadata-only file paths from saved scan queues. Exclusions are reported separately from queue totals. Older history is not rewritten; legacy limited entries remain explicitly labelled if evidence is insufficient. No new database tables or schema changes.
+
+= 1.18.14.35 =
+* Malware Scanner: Behavioural Heuristics Engine 3.3.4 – Anti-Evasion & Large File Protection. Resume eligible large text files across scan steps using bounded overlapping windows. Preserve limited coverage status even when all bytes were examined; PHP lexical and whole-file context remain approximate. No raw source is retained in checkpoints.
+* Verify analysed segments and calculate SHA-256 in a separate bounded streaming pass; changed files, memory exhaustion and safety budgets remain visible. Unexamined executable content requires manual review. Binary containers still require whole-file analysis.
+* Show paginated paths of all limited file queue entries, in addition to bounded size and byte details. No new tables, external APIs or dependencies. Stop any running scan before updating; run a fresh scan on staging.
+
+= 1.18.14.34 =
+* Malware Scanner: Behavioural Heuristics Engine 3.3.3 – Scan Coverage Update. Distinguish Completed with limitations (file coverage) from Incomplete (unfinished or failed coverage stages). New scans record root-relative limitation examples, sizes, bytes examined, status totals and database coverage. Older history is retained.
+* Eligible large text files receive bounded overlapping static-analysis windows (up to 16 MiB per file, subject to memory and time limits). Partial analysis does not replace whole-file context; binary containers still require whole-file analysis. The full-file size setting remains unchanged. No new database tables or remote services.
+* Apply the existing file exclusion policy before counting size limitations; retain safety checks for media that cannot be verified for exclusion. Report failed file reads and queue accounting.
+
+= 1.18.14.33 =
+* Malware Scanner: Behavioural Heuristics Engine 3.3.2. Ambiguous short PHP markers in structurally verified PNG, GIF, JPEG and static WebP raster payload are no longer reported on their own. PNG chunk CRC and container boundaries are checked; metadata, trailing data, malformed/unsupported containers and executable-looking PHP markers retain review.
+* Bounded static analysis only; no image decoding, external API or new dependencies. Existing scan results are not rewritten. Test on staging before release.
+
 = 1.18.14.32 =
 * Malware Scanner: Behavioural Heuristics Engine 3.3.1 stability update. Database progress now advances past intentionally excluded rows; failed content reads retry twice before marking the affected area incomplete.
 * Database batches adapt to PHP memory headroom. Partial records, size limits and failed areas are reported; no change to the default file-size limit.

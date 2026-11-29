@@ -14,6 +14,13 @@ final class WPGUARD_Scanner {
 	private const MAX_FILES             = 100000;
 	private const DISCOVERY_ENTRIES_BATCH = 350;
 	private const SCAN_FILES_BATCH      = 10;
+	private const COVERAGE_DETAIL_LIMIT = 100;
+	private const PARTIAL_READ_LIMIT    = 16777216; // Existing hash bound for ordinary files.
+	private const RESUMABLE_FILE_LIMIT  = 134217728;
+	private const RESUMABLE_STEP_BYTES  = 4194304;
+	private const RESUMABLE_MAX_SEGMENTS = 1024;
+	private const PARTIAL_WINDOW_MAX    = 1048576;
+	private const PARTIAL_OVERLAP       = 65536;
 	private const MAX_FINDINGS_PER_SCAN = 2000;
 	private const OPTION_IGNORED_HASHES = 'wpguard_scanner_ignored_hashes';
 	public const DEFAULT_SKIP_EXTENSIONS = 'mp3,mp4,mov,avi,flv,wav,otf,ttf,woff,woff2';
@@ -84,7 +91,7 @@ final class WPGUARD_Scanner {
 		// For supported images/PDFs, skip only after a bounded full-byte PHP check
 		// and a matching file header. Uncertain files retain the normal scan path.
 		$limit = max( MB_IN_BYTES, (int) ( $context['max_bytes'] ?? 5 * MB_IN_BYTES ) );
-		if ( $size <= 0 || $size > $limit ) { return false; }
+		if ( $size <= 0 || $size > $limit || $size > self::content_memory_budget() ) { return false; }
 		$content = @file_get_contents( $absolute, false, null, 0, $size + 1 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 		if ( ! is_string( $content ) || strlen( $content ) !== $size || false !== strpos( $content, '<?' ) ) { return false; }
 		if ( 'pdf' === $extension ) { return 0 === strpos( $content, '%PDF-' ); }
@@ -132,6 +139,9 @@ final class WPGUARD_Scanner {
 		unset( $exclusions['invalid'] );
 		$context  = array(
 			'scan_exclusions'       => $exclusions,
+			'coverage_version'      => 2,
+			'coverage_details'      => array(),
+			'coverage_counts'       => array(),
 			'files_skipped'         => 0,
 			'directories_skipped'   => 0,
 			'custom_scope'          => 'custom' === $type ? $custom_scope : '',
@@ -303,7 +313,7 @@ final class WPGUARD_Scanner {
 			$progress = $db_total_units > 0 ? $progress_base + (int) floor( $progress_span * min( $db_done_units, $db_total_units ) / $db_total_units ) : $progress_base;
 		} elseif ( 'vulnerabilities' === $stage ) {
 			$progress = 96;
-		} elseif ( 'completed' === $stage ) {
+		} elseif ( in_array( $stage, array( 'completed', 'completed_large', 'completed_limited' ), true ) ) {
 			$progress = 100;
 		} elseif ( in_array( (string) $scan->status, array( 'stopped', 'failed', 'incomplete' ), true ) ) {
 			$progress = $total > 0 ? min( 99, 10 + (int) floor( 90 * min( $processed, $total ) / $total ) ) : 0;
@@ -346,6 +356,8 @@ final class WPGUARD_Scanner {
 			'vulnerability_db_generated'  => (string) ( $scan->vulnerability_db_generated ?? '' ),
 			'database_scan_enabled' => ! empty( $database_state['enabled'] ),
 			'oversize_files' => (int) ( $context['oversize_files'] ?? 0 ),
+			'coverage_counts' => (array) ( $context['coverage_counts'] ?? array() ),
+			'coverage_details' => (array) ( $context['coverage_details'] ?? array() ),
 			'database_incomplete' => ! empty( $database_state['incomplete'] ),
 			'database_failed_targets' => array_keys( (array) ( $database_state['failed_targets'] ?? array() ) ),
 			'database_rows_scanned' => (int) ( $database_state['rows_scanned'] ?? 0 ),
@@ -397,6 +409,57 @@ final class WPGUARD_Scanner {
 		global $wpdb;
 		$limit = max( 1, min( 100, $limit ) );
 		return $wpdb->get_results( $wpdb->prepare( 'SELECT id, scan_type, status, stage, total_files, processed_files, findings_count, critical_count, high_count, suspicious_count, low_count, vulnerability_count, vuln_critical_count, vuln_high_count, vuln_medium_count, vuln_low_count, outdated_count, vulnerability_db_advisories, vulnerability_db_generated, current_file, context, error_message, started_by, started_at, finished_at FROM %i ORDER BY id DESC LIMIT %d', self::scans_table(), $limit ) );
+	}
+
+	/** Paginated coverage paths from the stored scan queue; never re-read live files. */
+	public static function coverage_paths( int $scan_id, int $offset = 0, string $group = 'limited' ): ?array {
+		global $wpdb;
+		$filters = array(
+			'metadata' => "status = 'metadata_only'",
+			'large' => "status = 'windowed_complete'",
+			'limited' => "status IN ('content_partial','content_skipped','content_unverified','content_limited','missing','unreadable','pending')",
+		);
+		if ( ! isset( $filters[ $group ] ) ) { return null; }
+		$filter = $filters[ $group ];
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT relative_path, status FROM %i WHERE scan_id = %d AND {$filter} ORDER BY id ASC LIMIT 101 OFFSET %d", self::scan_files_table(), $scan_id, max( 0, min( self::MAX_FILES, $offset ) ) ) );
+		return is_array( $rows ) && empty( $wpdb->last_error ) ? $rows : null;
+	}
+
+	/** Classify the recorded evidence, without altering detection or final scan policy. */
+	private static function limited_file_status( string $reason, int $bytes, int $size, string $hash ): string {
+		if ( 'windowed_complete' === $reason && $bytes === $size && '' !== $hash ) { return 'windowed_complete'; }
+		if ( in_array( $reason, array( 'file_changed', 'hash_limit' ), true ) || ( $size > 0 && $bytes >= $size ) ) { return 'content_unverified'; }
+		return $bytes > 0 ? 'content_partial' : 'content_skipped';
+	}
+
+	/** Older queue entries lack individual coverage categories. Only use stored evidence. */
+	public static function coverage_display_counts( array $context ): array {
+		$counts = (array) ( $context['coverage_file_statuses'] ?? array() );
+		$legacy = max( 0, (int) ( $counts['content_limited'] ?? 0 ) );
+		if ( (int) ( $context['coverage_version'] ?? 0 ) === 1 && ! isset( $counts['windowed_complete'] ) ) {
+			$windowed = max( 0, (int) ( $context['coverage_counts']['windowed_complete'] ?? 0 ) );
+			if ( $windowed <= $legacy ) { $counts['windowed_complete'] = $windowed; $legacy -= $windowed; }
+		}
+		$counts['content_limited'] = $legacy;
+		return $counts;
+	}
+
+	public static function coverage_file_status_label( string $status, array $detail = array() ): string {
+		if ( 'content_limited' === $status && 'windowed_complete' === ( $detail['reason'] ?? '' ) && isset( $detail['bytes'], $detail['size'] ) && (int) $detail['bytes'] === (int) $detail['size'] ) { $status = 'windowed_complete'; }
+		$labels = array(
+			'scanned' => __( 'Whole-file analysed', 'hard-guard-security' ),
+			'windowed_complete' => __( 'Windowed analysis – all bytes examined', 'hard-guard-security' ),
+			'content_partial' => __( 'Partial content analysis', 'hard-guard-security' ),
+			'content_skipped' => __( 'Content not analysed', 'hard-guard-security' ),
+			'content_unverified' => __( 'Content not verified', 'hard-guard-security' ),
+			'content_limited' => __( 'Limited content (legacy record)', 'hard-guard-security' ),
+			'metadata_only' => __( 'Metadata only', 'hard-guard-security' ),
+			'missing' => __( 'Missing', 'hard-guard-security' ),
+			'unreadable' => __( 'Unreadable', 'hard-guard-security' ),
+			'pending' => __( 'Pending', 'hard-guard-security' ),
+			'excluded' => __( 'Excluded', 'hard-guard-security' ),
+		);
+		return $labels[ $status ] ?? __( 'Unknown coverage status', 'hard-guard-security' );
 	}
 
 	/** @return object[] */
@@ -872,7 +935,7 @@ final class WPGUARD_Scanner {
 			}
 
 			$current = self::relative_path( $directory );
-			if ( ( 'custom' === (string) $scan->scan_type && ! self::custom_path_allowed( $directory, $context ) ) || ! self::path_inside_root( $directory ) || ! is_dir( $directory ) || is_link( $directory ) || self::skip_directory( $directory, (string) $scan->scan_type ) ) {
+			if ( ( 'custom' === (string) $scan->scan_type && ! self::custom_path_allowed( $directory, $context ) ) || ! self::path_inside_root( $directory ) || is_link( $directory ) || self::skip_directory( $directory, (string) $scan->scan_type ) ) {
 				++$context['directories_processed'];
 				continue;
 			}
@@ -882,8 +945,9 @@ final class WPGUARD_Scanner {
 				++$context['directories_processed'];
 				continue;
 			}
-			$items = @scandir( $directory ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$items = is_dir( $directory ) ? @scandir( $directory ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			if ( ! is_array( $items ) ) {
+				self::record_coverage( $context, '' === $current ? '.' : $current, 'directory_unreadable', null, 0 );
 				++$context['directories_processed'];
 				continue;
 			}
@@ -934,9 +998,6 @@ final class WPGUARD_Scanner {
 				$relative = self::relative_path( $absolute );
 				$size = @filesize( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				$mtime = @filemtime( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-				if ( false !== $size && (int) $size > max( MB_IN_BYTES, (int) ( $context['max_bytes'] ?? 5 * MB_IN_BYTES ) ) && self::content_scannable( strtolower( $relative ), (int) $size ) ) {
-					$context['oversize_files'] = (int) ( $context['oversize_files'] ?? 0 ) + 1;
-				}
 				if ( ! self::should_queue_actual( $relative, (string) $scan->scan_type, false === $size ? 0 : (int) $size, false === $mtime ? 0 : (int) $mtime, $context ) ) {
 					continue;
 				}
@@ -951,7 +1012,7 @@ final class WPGUARD_Scanner {
 				);
 			}
 
-			self::enqueue_actual_files_batch( (int) $scan->id, $file_rows );
+			if ( ! self::enqueue_actual_files_batch( (int) $scan->id, $file_rows ) ) { self::fail( (int) $scan->id, __( 'File index could not be saved.', 'hard-guard-security' ) ); return; }
 
 			if ( $end < $total_items ) {
 				// Continue the same large directory on the next request. Keeping it at
@@ -964,7 +1025,9 @@ final class WPGUARD_Scanner {
 		}
 
 		$context['dir_queue'] = array_values( $queue );
-		$count = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE scan_id = %d', self::scan_files_table(), (int) $scan->id ) );
+		$count_raw = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE scan_id = %d', self::scan_files_table(), (int) $scan->id ) );
+		if ( null === $count_raw || ! empty( $wpdb->last_error ) ) { self::fail( (int) $scan->id, __( 'File index could not be counted.', 'hard-guard-security' ) ); return; }
+		$count = (int) $count_raw;
 		if ( $count >= self::MAX_FILES ) {
 			$context['truncated'] = true;
 			$context['dir_queue'] = array();
@@ -972,7 +1035,7 @@ final class WPGUARD_Scanner {
 		}
 
 		if ( empty( $queue ) ) {
-			$total = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM %i WHERE scan_id = %d', self::scan_files_table(), (int) $scan->id ) );
+			$total = $count;
 			self::update_scan( (int) $scan->id, array( 'stage' => 'scan', 'total_files' => $total, 'context' => wp_json_encode( $context ), 'current_file' => __( 'Local file index completed', 'hard-guard-security' ) ) );
 			return;
 		}
@@ -998,36 +1061,69 @@ final class WPGUARD_Scanner {
 		}
 		$processed = 0;
 		$current   = '';
+		$context = self::decode_context( $scan );
+		$started = microtime( true );
 		foreach ( $rows as $row ) {
 			$current = (string) $row->relative_path;
-			self::scan_file_row( $scan, $row );
+			self::scan_file_row( $scan, $row, $context );
+			if ( ! empty( $context['large_file_state'] ) ) {
+				$progress = $context['large_file_state'];
+				$current .= ' — ' . size_format( (int) $progress['offset'], 2 ) . ' / ' . size_format( (int) $progress['size'], 2 );
+				break; // Persist before another request; do not count a pending file twice.
+			}
 			++$processed;
+			if ( microtime( true ) - $started >= 3.0 ) { break; }
 		}
-		$wpdb->query( $wpdb->prepare( 'UPDATE %i SET processed_files = processed_files + %d, current_file = %s WHERE id = %d', self::scans_table(), $processed, $current, (int) $scan->id ) );
+		if ( false === $wpdb->query( $wpdb->prepare( 'UPDATE %i SET processed_files = processed_files + %d, current_file = %s, context = %s WHERE id = %d AND status = %s', self::scans_table(), $processed, $current, wp_json_encode( $context ), (int) $scan->id, 'running' ) ) ) { self::fail( (int) $scan->id, __( 'File scan progress could not be saved.', 'hard-guard-security' ) ); }
 	}
 
 	/** @param object $scan
 	 *  @param object $row
 	 */
-	private static function scan_file_row( $scan, $row ): void {
+	private static function scan_file_row( $scan, $row, array &$context ): void {
 		global $wpdb;
 		$absolute = self::absolute_path( (string) $row->relative_path );
+		clearstatcache( true, $absolute );
 		if ( ( 'custom' === (string) $scan->scan_type && ! self::custom_path_allowed( $absolute, self::decode_context( $scan ) ) ) || ! is_file( $absolute ) || is_link( $absolute ) || ! self::path_inside_root( $absolute ) ) {
 			// Missing Core files belong to Tools > File Integrity, not Scanner.
-			$wpdb->update( self::scan_files_table(), array( 'status' => 'missing' ), array( 'id' => (int) $row->id ) );
+			unset( $context['large_file_state'] );
+			self::record_coverage( $context, (string) $row->relative_path, 'missing', null, 0 );
+			self::save_file_status( $row, 'missing', '' );
 			return;
 		}
 
 		if ( ! is_readable( $absolute ) ) {
 			// Permission/read failures belong to File Permissions Scan.
-			$wpdb->update( self::scan_files_table(), array( 'status' => 'unreadable' ), array( 'id' => (int) $row->id ) );
+			unset( $context['large_file_state'] );
+			self::record_coverage( $context, (string) $row->relative_path, 'unreadable', null, 0 );
+			self::save_file_status( $row, 'unreadable', '' );
 			return;
 		}
 
-		$size  = (int) @filesize( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$size_raw = @filesize( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( false === $size_raw ) { unset( $context['large_file_state'] ); self::record_coverage( $context, (string) $row->relative_path, 'unreadable', null, 0 ); self::save_file_status( $row, 'unreadable', '' ); return; }
+		$size  = (int) $size_raw; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 		$mtime = (int) @filemtime( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		$hash  = @hash_file( 'sha256', $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-		$hash  = is_string( $hash ) ? $hash : '';
+		$max_bytes = max( MB_IN_BYTES, (int) ( $context['max_bytes'] ?? 5 * MB_IN_BYTES ) );
+		$relative = (string) $row->relative_path;
+		$scannable = self::content_scannable( strtolower( $relative ), $size );
+		$reason = '';
+		if ( $scannable && $size > $max_bytes ) { $reason = 'size_limit'; }
+		elseif ( $scannable && $size > self::content_memory_budget( self::is_code_extension( $relative ) ) ) { $reason = 'memory_limit'; }
+		$state = (array) ( $context['large_file_state'] ?? array() );
+		$resuming = ! empty( $state ) && (int) ( $state['row_id'] ?? 0 ) === (int) $row->id;
+		if ( ! empty( $state ) && ! $resuming ) { throw new RuntimeException( __( 'Large-file scan checkpoint does not match the pending queue.', 'hard-guard-security' ) ); }
+		$stream = $resuming || ( '' !== $reason && self::resumable_text_path( $relative ) );
+		$hash_allowed = ! $stream && $size <= max( self::PARTIAL_READ_LIMIT, $max_bytes );
+		$hash = $hash_allowed ? @hash_file( 'sha256', $absolute ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$hash = is_string( $hash ) ? $hash : '';
+		if ( $stream ) {
+			if ( ! $resuming ) { $state = array( 'row_id' => (int) $row->id, 'reason' => $reason ); }
+			$partial = self::resume_large_file( $absolute, $relative, $size, $max_bytes, $state );
+			if ( ! $partial['done'] ) { $context['large_file_state'] = $partial['state']; return; }
+			unset( $context['large_file_state'] );
+			$hash = $partial['hash'];
+		}
 		$rules = array();
 		$checksum_status = '' !== (string) $row->expected_hash ? 'allowlisted' : 'not_used';
 
@@ -1054,15 +1150,25 @@ final class WPGUARD_Scanner {
 			$rules[] = array( 'code' => 'double_extension', 'label' => __( 'File uses a media/document extension followed by an executable PHP extension.', 'hard-guard-security' ), 'score' => 90 );
 		}
 
-		$context   = self::decode_context( $scan );
-		$max_bytes = max( MB_IN_BYTES, (int) ( $context['max_bytes'] ?? 5 * MB_IN_BYTES ) );
 		$excerpt = '';
 		$line = 0;
-		$file_status = 'scanned';
-		if ( $size > $max_bytes && self::content_scannable( $relative_lower, $size ) ) { $file_status = 'content_limited'; }
-		if ( $size <= $max_bytes && self::content_scannable( $relative_lower, $size ) ) {
-			$content = @file_get_contents( $absolute, false, null, 0, $max_bytes + 1 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+		$file_status = $scannable ? 'scanned' : 'metadata_only';
+		$analysed_bytes = 0;
+		if ( $stream ) {
+			$file_status = 'content_limited';
+			$reason = $partial['reason'];
+			$analysed_bytes = $partial['bytes'];
+			$rules = array_merge( $rules, $partial['rules'] );
+			$line = $partial['line'];
+			// Never persist raw excerpts from partial lexical contexts.
+			if ( ! empty( $partial['rules'] ) ) { $excerpt = __( '[Excerpt omitted: windowed analysis requires manual review.]', 'hard-guard-security' ); }
+		} elseif ( $scannable && '' !== $reason ) {
+			$file_status = 'content_limited';
+
+		} elseif ( $scannable ) {
+			$content = @file_get_contents( $absolute, false, null, 0, min( $max_bytes, $size ) + 1 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 			if ( is_string( $content ) && strlen( $content ) <= $max_bytes && strlen( $content ) === $size ) {
+				$analysed_bytes = strlen( $content );
 				$analysis = self::analyse_content( $content, (string) $row->relative_path );
 				$rules = array_merge( $rules, $analysis['rules'] );
 				$rules = array_merge( $rules, self::linked_backdoor_loader_rules( $content, $absolute, $analysis['rules'], 'custom' === (string) $scan->scan_type ? $context : null ) );
@@ -1078,7 +1184,17 @@ final class WPGUARD_Scanner {
 						$line = (int) $htaccess_analysis['line'];
 					}
 				}
-			} else { $file_status = 'content_limited'; }
+			} else { $file_status = 'content_limited'; $reason = 'read_failed'; }
+		}
+		// Do not describe a changing file or failed hash as fully checked.
+		clearstatcache( true, $absolute );
+		if ( @filesize( $absolute ) !== $size || (int) @filemtime( $absolute ) !== $mtime ) { $file_status = 'content_limited'; $reason = 'file_changed'; $hash = ''; }
+		elseif ( '' === $hash && 'content_limited' !== $file_status ) { $file_status = 'content_limited'; $reason = $hash_allowed ? 'read_failed' : 'hash_limit'; }
+		if ( 'content_limited' === $file_status ) {
+			if ( self::is_executable_path( $relative ) && ( $analysed_bytes < $size || '' === $hash ) ) { $rules[] = array( 'code' => 'executable_content_not_fully_examined', 'label' => __( 'Executable file content was not fully examined. Review its source and integrity manually.', 'hard-guard-security' ), 'score' => 50 ); }
+			if ( $size > $max_bytes && $scannable ) { $context['oversize_files'] = (int) ( $context['oversize_files'] ?? 0 ) + 1; }
+			self::record_coverage( $context, (string) $row->relative_path, $reason, $size, $analysed_bytes );
+			$file_status = self::limited_file_status( $reason, $analysed_bytes, $size, $hash );
 		}
 
 		$rules = self::deduplicate_rules( $rules );
@@ -1086,7 +1202,132 @@ final class WPGUARD_Scanner {
 			$score = self::aggregate_score( $rules );
 			self::add_finding( (int) $scan->id, $score, (string) $row->relative_path, $hash, $size, $mtime, $rules, $excerpt, $checksum_status, $line );
 		}
-		$wpdb->update( self::scan_files_table(), array( 'status' => $file_status, 'actual_hash' => $hash ), array( 'id' => (int) $row->id ) );
+		self::save_file_status( $row, $file_status, $hash );
+	}
+
+	private static function save_file_status( $row, string $status, string $hash ): void {
+		global $wpdb;
+		if ( false === $wpdb->update( self::scan_files_table(), array( 'status' => $status, 'actual_hash' => $hash ), array( 'id' => (int) $row->id ) ) ) {
+			throw new RuntimeException( __( 'File scan result could not be saved.', 'hard-guard-security' ) );
+		}
+	}
+
+	/** Store bounded, root-relative examples and exact counters (not malware findings). */
+	private static function record_coverage( array &$context, string $path, string $reason, ?int $size, int $bytes ): void {
+		$context['coverage_counts'][ $reason ] = (int) ( $context['coverage_counts'][ $reason ] ?? 0 ) + 1;
+		if ( count( (array) ( $context['coverage_details'] ?? array() ) ) < self::COVERAGE_DETAIL_LIMIT ) {
+			$context['coverage_details'][] = array( 'path' => $path, 'reason' => $reason, 'size' => $size, 'bytes' => $bytes );
+		}
+	}
+
+	/** Conservative headroom for tokenization, regexes and the live WP process. */
+	private static function content_memory_budget( bool $php = false ): int {
+		$raw = trim( (string) ini_get( 'memory_limit' ) );
+		if ( '-1' === $raw ) { return 50 * MB_IN_BYTES; }
+		$limit = (int) $raw;
+		$unit = strtolower( substr( $raw, -1 ) );
+		if ( 'g' === $unit ) { $limit *= 1024 * 1024 * 1024; }
+		elseif ( 'm' === $unit ) { $limit *= 1024 * 1024; }
+		elseif ( 'k' === $unit ) { $limit *= 1024; }
+		return max( 0, (int) floor( ( $limit - memory_get_usage( true ) - 16 * MB_IN_BYTES ) / ( $php ? 64 : 12 ) ) );
+	}
+
+	/** Text only: never window binary containers. */
+	private static function resumable_text_path( string $relative ): bool {
+		$ext = strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) );
+		return 'phar' !== $ext && ( self::is_code_extension( $relative ) || in_array( $ext, array( 'js', 'mjs', 'cjs', 'html', 'htm', 'svg' ), true ) );
+	}
+
+	private static function stream_identity( array $stat ): array {
+		return array_map( 'intval', array( $stat['dev'], $stat['ino'], $stat['size'], $stat['mtime'], $stat['ctime'], $stat['mode'] ) );
+	}
+
+	/** A resumable, bounded analysis. Persist only offsets, digests and rule labels, never source bytes. */
+	private static function resume_large_file( string $absolute, string $relative, int $size, int $max_bytes, array $state ): array {
+		$result = array( 'done' => true, 'state' => array(), 'hash' => '', 'rules' => (array) ( $state['rules'] ?? array() ), 'line' => (int) ( $state['line'] ?? 0 ), 'bytes' => (int) ( $state['offset'] ?? 0 ), 'reason' => 'read_failed' );
+		$handle = @fopen( $absolute, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen,WordPress.PHP.NoSilencedErrors.Discouraged
+		if ( ! is_resource( $handle ) ) { return $result; }
+		$started = microtime( true );
+		try {
+			$stat = fstat( $handle );
+			clearstatcache( true, $absolute );
+			$path_stat = @lstat( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( ! $stat || ! $path_stat || ( $stat['mode'] & 0170000 ) !== 0100000 || self::stream_identity( $stat ) !== self::stream_identity( $path_stat ) || (int) $stat['size'] !== $size ) { $result['reason'] = 'file_changed'; return $result; }
+			$identity = self::stream_identity( $stat );
+			if ( isset( $state['identity'] ) && $state['identity'] !== $identity ) { $result['reason'] = 'file_changed'; return $result; }
+			$state['identity'] = $identity;
+			$state['size'] = $size;
+			$state['offset'] = $result['bytes'];
+			$state['lines'] = (int) ( $state['lines'] ?? 0 );
+			$state['segments'] = (array) ( $state['segments'] ?? array() );
+			$state['rules'] = $result['rules'];
+			$state['line'] = $result['line'];
+			$php = self::is_code_extension( $relative );
+			$budget = min( $size, self::RESUMABLE_FILE_LIMIT );
+			$step_start = $state['offset'];
+			while ( $state['offset'] < $budget && count( $state['segments'] ) < self::RESUMABLE_MAX_SEGMENTS && $state['offset'] - $step_start < self::RESUMABLE_STEP_BYTES && microtime( true ) - $started < 2.0 ) {
+				$memory_window = self::content_memory_budget( $php );
+				// PHP tokens can cost many times their source size; preserve extra headroom.
+				if ( $php ) { $memory_window = min( 262144, (int) floor( $memory_window / 3 ) ); }
+				$window = min( self::PARTIAL_WINDOW_MAX, $max_bytes, $memory_window );
+				if ( $window < 65536 ) { $result['reason'] = 'memory_limit'; return $result; }
+				$offset = $state['offset'];
+				$overlap = min( $offset, self::PARTIAL_OVERLAP, (int) floor( $window / 4 ) );
+				$length = min( $window - $overlap, $budget - $offset, self::RESUMABLE_STEP_BYTES - ( $offset - $step_start ) );
+				if ( 0 !== fseek( $handle, $offset - $overlap ) ) { return $result; }
+				$content = fread( $handle, $length + $overlap ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+				if ( ! is_string( $content ) || strlen( $content ) !== $length + $overlap ) { return $result; }
+				$analysis = self::analyse_content( $content, $relative );
+				// Keep a conservative additional PHP view for windows without an opening tag.
+				// This is not a complete lexical parser; findings from partial context require review.
+				if ( $php && $offset > 0 && ! preg_match( '/<\?(?:php\b|=)/i', $content ) ) {
+					$extra = self::analyse_content( '<?php ' . $content, $relative );
+					if ( empty( $analysis['rules'] ) && ! empty( $extra['rules'] ) ) { $analysis['line'] = $extra['line']; }
+					$analysis['rules'] = self::deduplicate_rules( array_merge( $analysis['rules'], $extra['rules'] ) );
+					unset( $extra );
+				}
+				if ( ! empty( $analysis['rules'] ) ) {
+					$state['rules'] = self::deduplicate_rules( array_merge( $state['rules'], $analysis['rules'] ) );
+					if ( ! $state['line'] ) { $state['line'] = max( 1, $state['lines'] - ( $overlap ? substr_count( $content, "\n", 0, $overlap ) : 0 ) + max( 1, (int) $analysis['line'] ) ); }
+				}
+				$unique = substr( $content, $overlap );
+				$state['segments'][] = array( $length, hash( 'sha256', $unique ) );
+				$state['lines'] += substr_count( $unique, "\n" );
+				$state['offset'] += $length;
+				$result['bytes'] = $state['offset']; $result['rules'] = $state['rules']; $result['line'] = $state['line'];
+				unset( $content, $unique, $analysis );
+			}
+			clearstatcache( true, $absolute );
+			$after = @lstat( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$after_handle = fstat( $handle );
+			if ( ! $after || ! $after_handle || self::stream_identity( $after ) !== $identity || self::stream_identity( $after_handle ) !== $identity ) { $result['reason'] = 'file_changed'; return $result; }
+			if ( $state['offset'] < $budget && count( $state['segments'] ) < self::RESUMABLE_MAX_SEGMENTS ) {
+				if ( $state['offset'] === $step_start ) { $result['reason'] = 'stream_budget'; return $result; }
+				$result['done'] = false; $result['state'] = $state; return $result;
+			}
+			if ( $state['offset'] < $size ) { $result['reason'] = 'stream_budget'; return $result; }
+			// PHP HashContext cannot be serialized between requests. Perform one bounded
+			// streaming verification pass, checking every segment against the analysed bytes.
+			// Defer this pass to a separate cycle rather than stacking it on a slow analysis.
+			if ( $step_start !== $size ) { $result['done'] = false; $result['state'] = $state; return $result; }
+			if ( 0 !== fseek( $handle, 0 ) ) { return $result; }
+			$hash = hash_init( 'sha256' );
+			foreach ( $state['segments'] as $segment ) {
+				if ( microtime( true ) - $started >= 2.0 ) { $result['reason'] = 'hash_limit'; return $result; }
+				if ( self::content_memory_budget() < (int) $segment[0] ) { $result['reason'] = 'memory_limit'; return $result; }
+				$bytes = fread( $handle, (int) $segment[0] ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+				if ( ! is_string( $bytes ) || strlen( $bytes ) !== (int) $segment[0] ) { return $result; }
+				if ( ! hash_equals( (string) $segment[1], hash( 'sha256', $bytes ) ) ) { $result['reason'] = 'file_changed'; return $result; }
+				hash_update( $hash, $bytes ); unset( $bytes );
+			}
+			clearstatcache( true, $absolute );
+			$after = @lstat( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$after_handle = fstat( $handle );
+			if ( ! $after || ! $after_handle || self::stream_identity( $after ) !== $identity || self::stream_identity( $after_handle ) !== $identity ) { $result['reason'] = 'file_changed'; return $result; }
+			$result['hash'] = hash_final( $hash );
+			$result['reason'] = 'windowed_complete'; // All bytes examined, not all whole-file context.
+			return $result;
+		} finally { fclose( $handle ); } // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
 	}
 
 	/**
@@ -1459,9 +1700,8 @@ REGEX;
 			if ( null === $first_offset ) {
 				$first_offset = $hidden_offset;
 			}
-		} elseif ( self::image_extension( $relative_lower ) && false !== strpos( $content, '<?=' ) ) {
-			$rules[] = array( 'code' => 'binary_image_marker_review', 'label' => __( 'An ambiguous short PHP marker occurs in binary image data; review if the image is unexpected.', 'hard-guard-security' ), 'score' => 5 );
 		}
+		// Ambiguous short markers inside validated raster payload are not standalone findings.
 
 		/*
 		 * When a high-confidence executable signature exists only inside a PHP
@@ -1991,6 +2231,8 @@ REGEX;
 	 */
 	public static function finding_rule_label( string $code, string $stored_label = '' ): string {
 		switch ( sanitize_key( $code ) ) {
+			case 'executable_content_not_fully_examined':
+				return __( 'Executable file content was not fully examined. Review its source and integrity manually.', 'hard-guard-security' );
 			case 'wp_vcd_observed_core_path':
 				return __( 'File matches a historically reported WP-VCD path. Verify its contents and provenance.', 'hard-guard-security' );
 			case 'markup_verification_decoded_clipboard':
@@ -2438,6 +2680,20 @@ REGEX;
 		self::finish( (int) $scan->id );
 	}
 
+	private static function coverage_final_status( array $context, array $counts, bool $count_error, int $total, int $processed ): string {
+		$db = (array) ( $context['database_scan'] ?? array() );
+		if ( array_diff( array_keys( $counts ), array( 'scanned', 'metadata_only', 'pending', 'missing', 'unreadable', 'content_limited', 'windowed_complete', 'content_partial', 'content_skipped', 'content_unverified' ) ) ) { return 'incomplete'; }
+		if ( $count_error || ! empty( $context['large_file_state'] ) || array_sum( $counts ) !== $total || $processed !== $total || ! empty( $counts['pending'] ) || ! empty( $context['truncated'] ) || ! empty( $context['coverage_counts']['directory_unreadable'] ) || ! empty( $db['incomplete'] ) || ! empty( $db['failed_targets'] ) || ! empty( $db['partial_rows'] ) || ! empty( $db['truncated'] ) || ( ! empty( $db['enabled'] ) && empty( $db['completed'] ) ) ) { return 'incomplete'; }
+		$windowed = (int) ( $counts['windowed_complete'] ?? 0 );
+		$reasons = (array) ( $context['coverage_counts'] ?? array() );
+		$windowed_recorded = (int) ( $reasons['windowed_complete'] ?? 0 );
+		unset( $reasons['windowed_complete'] );
+		// Size alone is not a coverage failure. Require consistent, verified windowed results.
+		if ( (int) ( $context['oversize_files'] ?? 0 ) > $windowed || $windowed !== $windowed_recorded || array_filter( $reasons ) || ! empty( $counts['missing'] ) || ! empty( $counts['unreadable'] ) || ! empty( $counts['content_limited'] ) || ! empty( $counts['content_partial'] ) || ! empty( $counts['content_skipped'] ) || ! empty( $counts['content_unverified'] ) ) { return 'completed_limited'; }
+		if ( $windowed > 0 ) { return 'completed_large'; }
+		return 'completed';
+	}
+
 	private static function finish( int $scan_id ): void {
 		global $wpdb;
 		$scan = self::get_scan( $scan_id );
@@ -2448,11 +2704,15 @@ REGEX;
 			WPGUARD_Database_Scanner::audit_security_posture( $scan_id );
 		}
 		$context = self::decode_context( $scan );
-		$db_state = (array) ( $context['database_scan'] ?? array() );
-		$unread_count = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE scan_id = %d AND status IN ('pending','missing','unreadable','content_limited')", self::scan_files_table(), $scan_id ) );
-		$incomplete = null === $unread_count || ! empty( $wpdb->last_error ) || (int) $unread_count > 0 || ! empty( $context['truncated'] ) || ! empty( $context['oversize_files'] ) || ! empty( $db_state['incomplete'] ) || ( ! empty( $db_state['enabled'] ) && empty( $db_state['completed'] ) );
-		$final_status = $incomplete ? 'incomplete' : 'completed';
-		$wpdb->update( self::scans_table(), array( 'status' => $final_status, 'stage' => $final_status, 'current_file' => '', 'finished_at' => current_time( 'mysql', true ), 'error_message' => $incomplete ? __( 'Some content was not fully analysed. Review scan limits and database coverage.', 'hard-guard-security' ) : '' ), array( 'id' => $scan_id ) );
+		$counts = $wpdb->get_results( $wpdb->prepare( "SELECT status, COUNT(*) AS amount FROM %i WHERE scan_id = %d GROUP BY status", self::scan_files_table(), $scan_id ) );
+		$count_error = ! is_array( $counts ) || ! empty( $wpdb->last_error );
+		$file_counts = array();
+		foreach ( is_array( $counts ) ? $counts : array() as $entry ) { $file_counts[ (string) $entry->status ] = (int) $entry->amount; }
+		$context['coverage_file_statuses'] = $file_counts;
+		$context['coverage_count_error'] = $count_error;
+		$final_status = self::coverage_final_status( $context, $file_counts, $count_error, (int) $scan->total_files, (int) $scan->processed_files );
+		$incomplete = in_array( $final_status, array( 'incomplete', 'completed_limited' ), true );
+		if ( false === $wpdb->update( self::scans_table(), array( 'status' => $final_status, 'stage' => $final_status, 'context' => wp_json_encode( $context ), 'current_file' => '', 'finished_at' => current_time( 'mysql', true ), 'error_message' => $incomplete ? __( 'Some content was not fully analysed. Review scan limits and database coverage.', 'hard-guard-security' ) : '' ), array( 'id' => $scan_id, 'status' => 'running' ) ) ) { throw new RuntimeException( __( 'Final scan coverage could not be saved.', 'hard-guard-security' ) ); }
 		$scan = self::get_scan( $scan_id );
 		$automatic = self::is_automatic_scan( $scan );
 		$actor = $automatic ? 'WP-Cron' : wp_get_current_user()->user_login;
@@ -2491,6 +2751,7 @@ REGEX;
 					sprintf( __( 'Site: %s', 'hard-guard-security' ), home_url( '/' ) ),
 					/* translators: %d: scan ID. */
 					sprintf( __( 'Scan ID: %d', 'hard-guard-security' ), (int) $scan->id ),
+					__( 'Status:', 'hard-guard-security' ) . ' ' . self::scan_status_label( (string) $scan->status ),
 					/* translators: %s: scan type. */
 					sprintf( __( 'Type: %s', 'hard-guard-security' ), self::scan_display_label( $scan ) ),
 					/* translators: %s: scan trigger. */
@@ -2584,10 +2845,10 @@ REGEX;
 	 *
 	 * @param array<int,array{relative_path:string,source:string,scope:string}> $files
 	 */
-	private static function enqueue_actual_files_batch( int $scan_id, array $files ): void {
+	private static function enqueue_actual_files_batch( int $scan_id, array $files ): bool {
 		global $wpdb;
 		if ( empty( $files ) ) {
-			return;
+			return true;
 		}
 
 		$table = self::scan_files_table();
@@ -2617,8 +2878,9 @@ REGEX;
 				array_push( $args, ...$row );
 			}
 			$sql = 'INSERT IGNORE INTO %i (scan_id,path_hash,relative_path,expected_hash,checksum_source,scope,status,actual_hash) VALUES ' . implode( ',', $placeholders );
-			$wpdb->query( $wpdb->prepare( $sql, $args ) );
+			if ( false === $wpdb->query( $wpdb->prepare( $sql, $args ) ) ) { return false; }
 		}
+		return true;
 	}
 
 	private static function enqueue_file( int $scan_id, string $relative_path, string $expected_hash, string $source, string $scope ): void {
@@ -2755,7 +3017,7 @@ REGEX;
 		}
 		$max_bytes = max( MB_IN_BYTES, (int) ( $context['max_bytes'] ?? 5 * MB_IN_BYTES ) );
 		if ( self::is_sc_persistence_candidate_path( $relative ) ) {
-			return $size <= $max_bytes;
+			return true;
 		}
 		if ( self::is_htaccess_path( $relative ) && ( WPGUARD_Settings::get( 'suspicious_htaccess_scanner' ) || self::is_upload_path( $relative ) ) ) {
 			return $size <= 65536;
@@ -2764,7 +3026,7 @@ REGEX;
 			return true;
 		}
 		if ( in_array( $type, array( 'full', 'custom' ), true ) ) {
-			return self::is_executable_path( $relative ) || self::is_double_extension( $relative ) || ( $size <= $max_bytes && self::content_scannable( $relative, $size ) && ( self::hidden_php_target( $relative ) || in_array( strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) ), array( '', 'js', 'mjs', 'cjs', 'html', 'htm', 'bak', 'tmp', 'dat', 'old' ), true ) ) );
+			return self::is_executable_path( $relative ) || self::is_double_extension( $relative ) || ( self::content_scannable( $relative, $size ) && ( self::hidden_php_target( $relative ) || in_array( strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) ), array( '', 'js', 'mjs', 'cjs', 'html', 'htm', 'bak', 'tmp', 'dat', 'old' ), true ) ) );
 		}
 		if ( self::is_upload_path( $relative ) ) {
 			return self::is_executable_path( $relative ) || self::is_double_extension( $relative ) || ( $size <= min( $max_bytes, 512 * 1024 ) && self::hidden_php_target( $relative ) );
@@ -2870,49 +3132,113 @@ REGEX;
 		return false;
 	}
 
+	/**
+	 * Confirm the complete container structure before discounting an ambiguous
+	 * short PHP marker. Metadata, headers, trailing bytes and unknown formats
+	 * are never classified as raster payload. This is not an image decoder.
+	 */
 	private static function raster_payload_at( string $data, int $offset ): bool {
 		$n = strlen( $data );
+		$inside = false;
 		if ( 0 === strpos( $data, "\x89PNG\r\n\x1a\n" ) ) {
-			for ( $i = 8; $i + 12 <= $n; $i = $end ) {
+			$seen_data = false;
+			for ( $i = 8, $steps = 0; $i + 12 <= $n && ++$steps <= 16384; $i = $end ) {
 				$len = unpack( 'N', substr( $data, $i, 4 ) )[1];
-				$type = substr( $data, $i + 4, 4 ); $end = $i + 12 + $len;
-				if ( $end > $n || $end <= $i || 'IEND' === $type ) { return false; }
-				if ( $offset >= $i + 8 && $offset + 3 <= $end - 4 ) { return in_array( $type, array( 'IDAT', 'PLTE' ), true ); }
+				$type = substr( $data, $i + 4, 4 );
+				if ( $len < 0 || $len > $n - $i - 12 || ! preg_match( '/^[A-Za-z]{4}$/D', $type ) ) { return false; }
+				$end = $i + 12 + $len;
+				if ( hash( 'crc32b', substr( $data, $i + 4, $len + 4 ), true ) !== substr( $data, $end - 4, 4 ) ) { return false; }
+				if ( 8 === $i && ( 'IHDR' !== $type || 13 !== $len ) ) { return false; }
+				if ( 8 !== $i && 'IHDR' === $type ) { return false; }
+				if ( 'IEND' === $type ) { return 0 === $len && $seen_data && $inside; }
+				if ( 'IDAT' === $type && $len > 0 ) { $seen_data = true; }
+				if ( in_array( $type, array( 'IDAT', 'PLTE' ), true ) && $offset >= $i + 8 && $offset + 3 <= $end - 4 ) { $inside = true; }
 			}
+			return false;
 		}
 		if ( in_array( substr( $data, 0, 6 ), array( 'GIF87a', 'GIF89a' ), true ) && $n >= 13 ) {
-			$i = 13; $packed = ord( $data[10] );
-			if ( $packed & 128 ) { $end = $i + 3 * ( 2 << ( $packed & 7 ) ); if ( $end > $n ) { return false; } if ( $offset >= $i && $offset + 3 <= $end ) { return true; } $i = $end; }
-			while ( $i < $n ) {
+			$i = 13; $packed = ord( $data[10] ); $seen_image = false; $steps = 0;
+			if ( $packed & 128 ) {
+				$end = $i + 3 * ( 2 << ( $packed & 7 ) );
+				if ( $end > $n ) { return false; }
+				$inside = $offset >= $i && $offset + 3 <= $end;
+				$i = $end;
+			}
+			while ( $i < $n && ++$steps <= 100000 ) {
 				$kind = ord( $data[$i++] );
-				if ( 0x3b === $kind ) { return false; }
+				if ( 0x3b === $kind ) { return $inside && $seen_image; }
 				$image = 0x2c === $kind;
 				if ( $image ) {
-					if ( $i + 9 > $n ) { return false; } $packed = ord( $data[$i + 8] ); $i += 9;
-					if ( $packed & 128 ) { $end = $i + 3 * ( 2 << ( $packed & 7 ) ); if ( $end > $n ) { return false; } if ( $offset >= $i && $offset + 3 <= $end ) { return true; } $i = $end; }
-					++$i;
-				} elseif ( 0x21 === $kind ) { ++$i; } else { return false; }
-				while ( $i < $n ) { $len = ord( $data[$i++] ); if ( 0 === $len ) { break; } $end = $i + $len; if ( $end > $n ) { return false; } if ( $offset >= $i && $offset + 3 <= $end ) { return $image; } $i = $end; }
+					if ( $i + 9 > $n ) { return false; }
+					$packed = ord( $data[$i + 8] ); $i += 9;
+					if ( $packed & 128 ) {
+						$end = $i + 3 * ( 2 << ( $packed & 7 ) );
+						if ( $end > $n ) { return false; }
+						$inside = $inside || ( $offset >= $i && $offset + 3 <= $end ); $i = $end;
+					}
+					if ( $i >= $n || ord( $data[$i] ) < 2 || ord( $data[$i] ) > 8 ) { return false; }
+					++$i; $seen_image = true;
+				} elseif ( 0x21 === $kind && $i < $n ) { ++$i; } else { return false; }
+				$terminated = false;
+				while ( $i < $n && ++$steps <= 100000 ) {
+					$len = ord( $data[$i++] );
+					if ( 0 === $len ) { $terminated = true; break; }
+					$end = $i + $len;
+					if ( $end > $n ) { return false; }
+					if ( $image && $offset >= $i && $offset + 3 <= $end ) { $inside = true; }
+					$i = $end;
+				}
+				if ( ! $terminated ) { return false; }
 			}
+			return false;
 		}
 		if ( 0 === strpos( $data, "\xff\xd8" ) ) {
-			$i = 2; $scan = false;
-			while ( $i < $n ) {
+			$i = 2; $scan = false; $seen_scan = false; $seen_frame = false;
+			for ( $steps = 0; $i < $n && ++$steps <= 100000; ) {
 				if ( $scan ) {
 					$marker = strpos( $data, "\xff", $i );
 					if ( false === $marker || $marker + 1 >= $n ) { return false; }
-					if ( $offset >= $i && $offset + 3 <= $marker ) { return true; }
-					$code = ord( $data[$marker + 1] );
-					if ( 0 === $code || ( $code >= 0xd0 && $code <= 0xd7 ) ) { $i = $marker + 2; continue; }
+					if ( $offset >= $i && $offset + 3 <= $marker ) { $inside = true; }
+					$j = $marker + 1;
+					while ( $j < $n && "\xff" === $data[$j] ) { ++$j; }
+					if ( $j >= $n ) { return false; }
+					$code = ord( $data[$j] );
+					if ( 0 === $code || ( $code >= 0xd0 && $code <= 0xd7 ) ) { $i = $j + 1; continue; }
 					$i = $marker; $scan = false;
 				}
 				if ( $i + 1 >= $n || "\xff" !== $data[$i] ) { return false; }
 				while ( $i < $n && "\xff" === $data[$i] ) { ++$i; }
-				if ( $i + 2 >= $n ) { return false; } $code = ord( $data[$i++] );
-				if ( 0xd9 === $code ) { return false; }
-				$len = unpack( 'n', substr( $data, $i, 2 ) )[1]; if ( $len < 2 || $i + $len > $n ) { return false; }
-				$i += $len; $scan = 0xda === $code;
+				if ( $i >= $n ) { return false; }
+				$code = ord( $data[$i++] );
+				if ( 0xd9 === $code ) { return $inside && $seen_scan && $seen_frame; }
+				if ( $i + 2 > $n || $code < 0xc0 || ( $code >= 0xd0 && $code <= 0xd8 ) ) { return false; }
+				$len = unpack( 'n', substr( $data, $i, 2 ) )[1];
+				if ( $len < 2 || $i + $len > $n ) { return false; }
+				if ( in_array( $code, array( 0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf ), true ) ) { $seen_frame = $len >= 8; }
+				$i += $len; $scan = 0xda === $code; $seen_scan = $seen_scan || $scan;
 			}
+			return false;
+		}
+		if ( $n >= 20 && 'RIFF' === substr( $data, 0, 4 ) && 'WEBP' === substr( $data, 8, 4 ) ) {
+			$size = unpack( 'V', substr( $data, 4, 4 ) )[1];
+			if ( $size < 12 || $size > $n - 8 || $size % 2 ) { return false; }
+			$limit = $size + 8; $seen_image = false;
+			for ( $i = 12, $steps = 0; $i + 8 <= $limit && ++$steps <= 16384; $i = $end ) {
+				$type = substr( $data, $i, 4 ); $len = unpack( 'V', substr( $data, $i + 4, 4 ) )[1];
+				if ( $len < 0 || $len > $limit - $i - 8 ) { return false; }
+				$start = $i + 8; $end = $start + $len + ( $len % 2 );
+				if ( $end > $limit ) { return false; }
+				$header = 0;
+				if ( 'VP8 ' === $type && $len >= 10 && 0 === ( ord( $data[$start] ) & 1 ) && "\x9d\x01\x2a" === substr( $data, $start + 3, 3 ) ) { $header = 10; }
+				if ( 'VP8L' === $type && $len >= 5 && "\x2f" === $data[$start] && 0 === ( ord( $data[$start + 4] ) & 0xe0 ) ) { $header = 5; }
+				if ( 'ANMF' === $type || 'ANIM' === $type ) { return false; } // Unknown/animated layout: retain review.
+				if ( in_array( $type, array( 'VP8 ', 'VP8L' ), true ) ) {
+					if ( ! $header || $seen_image ) { return false; }
+					$seen_image = true;
+					if ( $offset >= $start + $header && $offset + 3 <= $start + $len ) { $inside = true; }
+				}
+			}
+			return $i === $limit && $seen_image && $inside;
 		}
 		return false;
 	}
@@ -2988,6 +3314,8 @@ REGEX;
 		$labels = array(
 			'running'   => __( 'Running', 'hard-guard-security' ),
 			'completed' => __( 'Completed', 'hard-guard-security' ),
+			'completed_large' => __( 'Completed with large files', 'hard-guard-security' ),
+			'completed_limited' => __( 'Completed with limitations', 'hard-guard-security' ),
 			'incomplete' => __( 'Incomplete', 'hard-guard-security' ),
 			'stopped'   => __( 'Stopped', 'hard-guard-security' ),
 			'failed'    => __( 'Failed', 'hard-guard-security' ),
@@ -3067,6 +3395,8 @@ REGEX;
 			'database'         => __( 'Scanning database content', 'hard-guard-security' ),
 			'vulnerabilities'  => __( 'Checking vulnerabilities and installed versions', 'hard-guard-security' ),
 			'completed'        => __( 'Completed', 'hard-guard-security' ),
+			'completed_large' => __( 'Completed with large files', 'hard-guard-security' ),
+			'completed_limited' => __( 'Completed with limitations', 'hard-guard-security' ),
 			'incomplete'       => __( 'Incomplete', 'hard-guard-security' ),
 			'stopped'          => __( 'Stopped', 'hard-guard-security' ),
 			'failed'           => __( 'Failed', 'hard-guard-security' ),

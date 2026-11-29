@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class WPGUARD_Behavioural_Heuristics {
-	public const ENGINE_VERSION = '3.3.1';
+	public const ENGINE_VERSION = '3.3.4';
 
 	/** Hide credential-like excerpts before truncation; no raw secret in a clipped window. */
 	public static function safe_report_excerpt( string $value, int $offset, string $context = '', int $before = 160 ): string {

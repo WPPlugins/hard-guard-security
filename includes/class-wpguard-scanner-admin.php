@@ -187,7 +187,7 @@ final class WPGUARD_Scanner_Admin {
 							<span class="description"><?php esc_html_e( 'Automatic mode runs a Full Scan in background WP-Cron batches. Manual Quick, Full and Custom Scan buttons remain available.', 'hard-guard-security' ); ?></span>
 						</div>
 						<label><?php esc_html_e( 'Automatic scan interval (days)', 'hard-guard-security' ); ?><input type="number" min="1" max="365" name="scanner_schedule_days" value="<?php echo esc_attr( (string) ( $settings['scanner_schedule_days'] ?? 7 ) ); ?>"><span class="description"><?php esc_html_e( 'When Automatic mode is enabled, the next Full Scan is scheduled this many days after saving these settings or after the previous automatic scan finishes.', 'hard-guard-security' ); ?></span></label>
-						<label><?php esc_html_e( 'Maximum file size for content analysis (MB)', 'hard-guard-security' ); ?><input type="number" min="1" max="50" name="scanner_max_file_mb" value="<?php echo esc_attr( (string) ( $settings['scanner_max_file_mb'] ?? 5 ) ); ?>"><span class="description"><?php esc_html_e( 'Content signatures are skipped for files above this limit. Strong path-based indicators such as PHP in uploads and double extensions are still checked.', 'hard-guard-security' ); ?></span></label>
+						<label><?php esc_html_e( 'Maximum file size for whole-file analysis (MB)', 'hard-guard-security' ); ?><input type="number" min="1" max="50" name="scanner_max_file_mb" value="<?php echo esc_attr( (string) ( $settings['scanner_max_file_mb'] ?? 5 ) ); ?>"><span class="description"><?php esc_html_e( 'Larger eligible text files receive bounded partial analysis when memory permits. Images and other containers require whole-file analysis. Limits are reported separately; path-based checks remain enabled.', 'hard-guard-security' ); ?></span></label>
 						<label><?php esc_html_e( 'Quick Scan recent-file period (days)', 'hard-guard-security' ); ?><input type="number" min="1" max="365" name="scanner_quick_recent_days" value="<?php echo esc_attr( (string) ( $settings['scanner_quick_recent_days'] ?? 30 ) ); ?>"></label>
 					</div>
 					<?php if ( 'automatic' === (string) ( $settings['scanner_schedule_mode'] ?? 'manual' ) ) : ?>
@@ -245,8 +245,85 @@ final class WPGUARD_Scanner_Admin {
 					<p><?php esc_html_e( 'Excluded extensions:', 'hard-guard-security' ); ?> <code><?php echo esc_html( implode( ', ', (array) ( $scan_context['scan_exclusions']['extensions'] ?? array() ) ) ?: '—' ); ?></code><br><?php esc_html_e( 'Excluded directories:', 'hard-guard-security' ); ?> <code><?php echo esc_html( implode( ', ', (array) ( $scan_context['scan_exclusions']['directories'] ?? array() ) ) ?: '—' ); ?></code></p>
 					<p class="description"><?php esc_html_e( 'File counts cover eligible files skipped by extension outside excluded directories. Descendants of skipped directories are not counted individually.', 'hard-guard-security' ); ?></p></div>
 				<?php endif; ?>
-				<?php if ( 'incomplete' === (string) $scan->status ) : ?>
-					<div class="notice notice-warning inline"><p><?php esc_html_e( 'Incomplete scan: some content could not be fully analysed. Results are not a clean bill of health.', 'hard-guard-security' ); ?></p><p><?php echo esc_html( sprintf( __( 'Files above content size limit: %d.', 'hard-guard-security' ), (int) ( $scan_context['oversize_files'] ?? 0 ) ) ); ?></p></div>
+				<?php if ( in_array( (string) $scan->status, array( 'incomplete', 'completed_limited' ), true ) ) : ?>
+					<div class="notice notice-warning inline"><p><strong><?php echo esc_html( WPGUARD_Scanner::scan_status_label( (string) $scan->status ) ); ?>:</strong> <?php esc_html_e( 'Some content could not be fully analysed. Results are not a clean bill of health.', 'hard-guard-security' ); ?></p></div>
+				<?php endif; ?>
+				<?php if ( isset( $scan_context['coverage_file_statuses'] ) || in_array( (string) $scan->status, array( 'incomplete', 'completed_limited', 'completed_large' ), true ) ) : ?>
+					<?php
+					$coverage_counts = (array) ( $scan_context['coverage_counts'] ?? array() );
+					$coverage_statuses = (array) ( $scan_context['coverage_file_statuses'] ?? array() );
+					$coverage_details = (array) ( $scan_context['coverage_details'] ?? array() );
+					$coverage_display = WPGUARD_Scanner::coverage_display_counts( $scan_context );
+					$coverage_by_path = array_column( $coverage_details, null, 'path' );
+					$large_details = array();
+					$limited_details = array();
+					foreach ( $coverage_details as $detail ) {
+						if ( 'windowed_complete' === ( $detail['reason'] ?? '' ) && isset( $detail['size'], $detail['bytes'] ) && (int) $detail['size'] === (int) $detail['bytes'] ) { $large_details[] = $detail; }
+						else { $limited_details[] = $detail; }
+					}
+					$large_count = (int) ( $coverage_counts['windowed_complete'] ?? 0 );
+					$limitation_counts = $coverage_counts;
+					unset( $limitation_counts['windowed_complete'] );
+					$coverage_labels = array(
+						'size_limit' => __( 'Above whole-file size limit (partial or skipped content)', 'hard-guard-security' ),
+						'windowed_complete' => __( 'All bytes successfully analysed using memory-efficient windowed scanning. Some whole-file context checks may be limited.', 'hard-guard-security' ),
+						'stream_budget' => __( 'Resumable analysis safety budget reached; review unexamined content', 'hard-guard-security' ),
+						'memory_limit' => __( 'Limited by available PHP memory', 'hard-guard-security' ),
+						'missing' => __( 'File missing or no longer accessible within the scan scope', 'hard-guard-security' ),
+						'unreadable' => __( 'File unreadable', 'hard-guard-security' ),
+						'read_failed' => __( 'File read or hash failed', 'hard-guard-security' ),
+						'file_changed' => __( 'File changed during analysis', 'hard-guard-security' ),
+						'hash_limit' => __( 'File exceeds bounded hash read limit', 'hard-guard-security' ),
+						'directory_unreadable' => __( 'Directory could not be indexed', 'hard-guard-security' ),
+					);
+					?>
+					<details class="wpguard-panel" <?php echo 'completed' === (string) $scan->status ? '' : 'open'; ?>><summary><strong><?php esc_html_e( 'Scan coverage report', 'hard-guard-security' ); ?></strong></summary>
+					<p><?php echo esc_html( sprintf( __( 'Files processed: %1$d / %2$d. Whole-file analysis threshold: %3$s.', 'hard-guard-security' ), (int) $scan->processed_files, (int) $scan->total_files, size_format( (int) ( $scan_context['max_bytes'] ?? 5 * MB_IN_BYTES ) ) ) ); ?></p>
+					<?php if ( ! empty( $scan_context['coverage_version'] ) && isset( $scan_context['coverage_file_statuses'] ) && empty( $scan_context['coverage_count_error'] ) ) : ?>
+					<ul>
+					<?php foreach ( array( 'scanned', 'windowed_complete', 'content_partial', 'content_skipped', 'content_unverified', 'metadata_only', 'missing', 'unreadable', 'pending', 'content_limited' ) as $coverage_key ) : ?>
+						<?php if ( 'content_limited' === $coverage_key && empty( $coverage_display[ $coverage_key ] ) ) { continue; } ?>
+						<li><?php echo esc_html( WPGUARD_Scanner::coverage_file_status_label( $coverage_key ) . ': ' . (int) ( $coverage_display[ $coverage_key ] ?? 0 ) ); ?></li>
+					<?php endforeach; ?>
+					</ul>
+					<?php if ( ! empty( $scan_context['scan_exclusions']['enabled'] ) ) : ?>
+					<p><?php echo esc_html( WPGUARD_Scanner::coverage_file_status_label( 'excluded' ) . ': ' . sprintf( __( '%1$d files skipped; %2$d directories skipped.', 'hard-guard-security' ), (int) ( $scan_context['files_skipped'] ?? 0 ), (int) ( $scan_context['directories_skipped'] ?? 0 ) ) ); ?> <?php esc_html_e( 'Excluded entries are outside the file queue totals; descendants of excluded directories are not counted individually.', 'hard-guard-security' ); ?></p>
+					<?php endif; ?>
+					<?php else : ?><p><?php esc_html_e( 'Detailed whole-file coverage totals are unavailable for this scan. Run a new scan with the updated scanner.', 'hard-guard-security' ); ?></p><?php endif; ?>
+					<p><?php echo esc_html( sprintf( __( 'Large files detected: %d.', 'hard-guard-security' ), (int) ( $scan_context['oversize_files'] ?? 0 ) ) ); ?></p>
+					<?php if ( ! empty( $scan_context['truncated'] ) ) : ?><p><?php esc_html_e( 'The file indexing safety limit was reached.', 'hard-guard-security' ); ?></p><?php endif; ?>
+					<?php if ( ! empty( $scan_context['coverage_count_error'] ) ) : ?><p><?php esc_html_e( 'The final file queue counts could not be verified.', 'hard-guard-security' ); ?></p><?php endif; ?>
+					<p><?php esc_html_e( 'Database content scan:', 'hard-guard-security' ); ?> <?php echo esc_html( empty( $database_scan_state['enabled'] ) ? __( 'Not requested', 'hard-guard-security' ) : ( ! empty( $database_scan_state['completed'] ) && empty( $database_scan_state['incomplete'] ) ? __( 'Completed', 'hard-guard-security' ) : __( 'Incomplete', 'hard-guard-security' ) ) ); ?></p>
+					<?php if ( $limitation_counts ) : ?><ul><?php foreach ( $limitation_counts as $reason => $amount ) : ?><li><?php echo esc_html( ( $coverage_labels[ $reason ] ?? (string) $reason ) . ': ' . (int) $amount ); ?></li><?php endforeach; ?></ul><?php endif; ?>
+					<?php if ( $large_count > 0 ) : ?>
+					<p class="description"><?php esc_html_e( 'Large files were successfully analysed using memory-efficient windowed scanning. All bytes were examined and integrity was verified. Some whole-file context checks may be limited.', 'hard-guard-security' ); ?></p>
+					<?php endif; ?>
+					<?php foreach ( array( 'large' => $large_details, 'limited' => $limited_details ) as $detail_group => $detail_rows ) : if ( ! $detail_rows ) { continue; } ?>
+					<h4><?php echo esc_html( 'large' === $detail_group ? __( 'Large file analysis details', 'hard-guard-security' ) : __( 'Scan limitation details', 'hard-guard-security' ) ); ?></h4>
+					<div class="wpguard-table-wrap"><table class="widefat striped"><thead><tr><th><?php esc_html_e( 'File / directory', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Size', 'hard-guard-security' ); ?></th><th><?php esc_html_e( 'Content bytes examined', 'hard-guard-security' ); ?></th><th><?php echo esc_html( 'large' === $detail_group ? __( 'Analysis method', 'hard-guard-security' ) : __( 'Coverage limitation', 'hard-guard-security' ) ); ?></th></tr></thead><tbody>
+					<?php foreach ( $detail_rows as $detail ) : ?><tr><td><code><?php echo esc_html( (string) ( $detail['path'] ?? '' ) ); ?></code></td><td><?php echo esc_html( isset( $detail['size'] ) ? size_format( (int) $detail['size'], 2 ) : '—' ); ?></td><td><?php echo esc_html( size_format( (int) ( $detail['bytes'] ?? 0 ), 2 ) ); ?></td><td><?php echo esc_html( $coverage_labels[ $detail['reason'] ?? '' ] ?? (string) ( $detail['reason'] ?? '' ) ); ?></td></tr><?php endforeach; ?>
+					</tbody></table></div>
+					<p class="description"><?php echo esc_html( sprintf( __( 'Showing %1$d of %2$d recorded entries (up to 100 examples shared across coverage groups). These are coverage notices, not malware findings.', 'hard-guard-security' ), count( $detail_rows ), 'large' === $detail_group ? $large_count : array_sum( $limitation_counts ) ) ); ?></p>
+					<?php endforeach; ?>
+					<?php
+					$coverage_groups = array(
+						'large' => array( 'count' => (int) ( $coverage_statuses['windowed_complete'] ?? 0 ), 'title' => __( 'Large files analysed', 'hard-guard-security' ), 'param' => 'large_page', 'anchor' => 'wpguard-coverage-large' ),
+						'limited' => array( 'count' => array_sum( array_intersect_key( $coverage_statuses, array_flip( array( 'content_limited', 'content_partial', 'content_skipped', 'content_unverified', 'missing', 'unreadable', 'pending' ) ) ) ), 'title' => __( 'Files with actual scan limitations (paginated)', 'hard-guard-security' ), 'param' => 'coverage_page', 'anchor' => 'wpguard-coverage-paths' ),
+						'metadata' => array( 'count' => (int) ( $coverage_statuses['metadata_only'] ?? 0 ), 'title' => __( 'Files checked by metadata and path only', 'hard-guard-security' ), 'param' => 'metadata_page', 'anchor' => 'wpguard-coverage-metadata' ),
+					);
+					foreach ( $coverage_groups as $coverage_group => $coverage_group_info ) :
+						if ( $coverage_group_info['count'] < 1 ) { continue; }
+						$coverage_page = max( 1, min( 1001, (int) ceil( $coverage_group_info['count'] / 100 ), absint( $_GET[ $coverage_group_info['param'] ] ?? 1 ) ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+						$coverage_paths = WPGUARD_Scanner::coverage_paths( (int) $scan->id, ( $coverage_page - 1 ) * 100, $coverage_group );
+					?>
+					<h4 id="<?php echo esc_attr( $coverage_group_info['anchor'] ); ?>"><?php echo esc_html( $coverage_group_info['title'] ); ?></h4>
+					<?php if ( 'limited' === $coverage_group && ! empty( $coverage_statuses['content_limited'] ) ) : ?><p class="description"><?php esc_html_e( 'Legacy records may include fully examined windowed files; their original status is retained.', 'hard-guard-security' ); ?></p><?php endif; ?>
+					<?php if ( 'metadata' === $coverage_group ) : ?><p class="description"><?php esc_html_e( 'These file types were checked by path and metadata, not by content heuristics. This is not a malware finding.', 'hard-guard-security' ); ?></p><?php endif; ?>
+					<?php if ( null === $coverage_paths || empty( $coverage_paths ) ) : ?><p><?php esc_html_e( 'Coverage paths could not be loaded.', 'hard-guard-security' ); ?></p><?php else : ?>
+					<ul><?php foreach ( array_slice( $coverage_paths, 0, 100 ) as $coverage_path ) : ?><li><code><?php echo esc_html( (string) $coverage_path->relative_path ); ?></code> — <?php echo esc_html( WPGUARD_Scanner::coverage_file_status_label( (string) $coverage_path->status, $coverage_by_path[ (string) $coverage_path->relative_path ] ?? array() ) ); ?></li><?php endforeach; ?></ul>
+					<?php foreach ( array( -1, 1 ) as $direction ) : if ( ( $direction < 0 && $coverage_page > 1 ) || ( $direction > 0 && count( $coverage_paths ) > 100 ) ) : ?><a class="button" href="<?php echo esc_url( add_query_arg( array( 'page' => 'wpguard-scanner', 'scan_id' => (int) $scan->id, $coverage_group_info['param'] => $coverage_page + $direction ), admin_url( 'admin.php' ) ) . '#' . $coverage_group_info['anchor'] ); ?>"><?php echo esc_html( $direction < 0 ? __( 'Previous', 'hard-guard-security' ) : __( 'Next', 'hard-guard-security' ) ); ?></a> <?php endif; endforeach; ?>
+					<?php endif; endforeach; ?>
+					</details>
 				<?php endif; ?>
 				<?php if ( 'failed' === (string) $scan->status && '' !== trim( (string) $scan->error_message ) ) : ?>
 					<div class="notice notice-error inline wpguard-scan-failure"><p><strong><?php esc_html_e( 'Scan failed:', 'hard-guard-security' ); ?></strong></p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px;"><?php echo esc_html( (string) $scan->error_message ); ?></pre></div>

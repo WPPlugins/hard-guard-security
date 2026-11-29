@@ -305,7 +305,7 @@ final class WPGUARD_Scanner {
 			$progress = 96;
 		} elseif ( 'completed' === $stage ) {
 			$progress = 100;
-		} elseif ( in_array( (string) $scan->status, array( 'stopped', 'failed' ), true ) ) {
+		} elseif ( in_array( (string) $scan->status, array( 'stopped', 'failed', 'incomplete' ), true ) ) {
 			$progress = $total > 0 ? min( 99, 10 + (int) floor( 90 * min( $processed, $total ) / $total ) ) : 0;
 		}
 
@@ -345,6 +345,9 @@ final class WPGUARD_Scanner {
 			'vulnerability_db_advisories' => (int) ( $scan->vulnerability_db_advisories ?? 0 ),
 			'vulnerability_db_generated'  => (string) ( $scan->vulnerability_db_generated ?? '' ),
 			'database_scan_enabled' => ! empty( $database_state['enabled'] ),
+			'oversize_files' => (int) ( $context['oversize_files'] ?? 0 ),
+			'database_incomplete' => ! empty( $database_state['incomplete'] ),
+			'database_failed_targets' => array_keys( (array) ( $database_state['failed_targets'] ?? array() ) ),
 			'database_rows_scanned' => (int) ( $database_state['rows_scanned'] ?? 0 ),
 			'database_rows_total'   => (int) ( $database_state['total_rows'] ?? 0 ),
 			'database_findings_count' => class_exists( 'WPGUARD_Database_Scanner', false ) ? WPGUARD_Database_Scanner::findings_count( (int) $scan->id ) : 0,
@@ -771,7 +774,7 @@ final class WPGUARD_Scanner {
 				'modified_at'     => (string) $row->modified_at,
 				'line'            => (int) $row->line_number,
 				'rules'           => self::localized_finding_rules( is_array( $rules ) ? $rules : array() ),
-				'excerpt'         => (string) $row->excerpt,
+				'excerpt'         => WPGUARD_Behavioural_Heuristics::safe_report_excerpt( (string) $row->excerpt, 0, (string) $row->relative_path ),
 				'checksum_status' => (string) $row->checksum_status,
 				'status'          => (string) $row->status,
 			);
@@ -931,6 +934,9 @@ final class WPGUARD_Scanner {
 				$relative = self::relative_path( $absolute );
 				$size = @filesize( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				$mtime = @filemtime( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+				if ( false !== $size && (int) $size > max( MB_IN_BYTES, (int) ( $context['max_bytes'] ?? 5 * MB_IN_BYTES ) ) && self::content_scannable( strtolower( $relative ), (int) $size ) ) {
+					$context['oversize_files'] = (int) ( $context['oversize_files'] ?? 0 ) + 1;
+				}
 				if ( ! self::should_queue_actual( $relative, (string) $scan->scan_type, false === $size ? 0 : (int) $size, false === $mtime ? 0 : (int) $mtime, $context ) ) {
 					continue;
 				}
@@ -978,6 +984,7 @@ final class WPGUARD_Scanner {
 	private static function scan_batch( $scan ): void {
 		global $wpdb;
 		$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, scan_id, path_hash, relative_path, expected_hash, checksum_source, scope, status, actual_hash FROM %i WHERE scan_id = %d AND status = \'pending\' ORDER BY id ASC LIMIT %d', self::scan_files_table(), (int) $scan->id, self::SCAN_FILES_BATCH ) );
+		if ( ! is_array( $rows ) || ! empty( $wpdb->last_error ) ) { self::fail( (int) $scan->id, __( 'File queue could not be read. Scan incomplete.', 'hard-guard-security' ) ); return; }
 		if ( empty( $rows ) ) {
 			$context = self::decode_context( $scan );
 			if ( ! empty( $context['database_scan']['enabled'] ) ) {
@@ -1051,12 +1058,14 @@ final class WPGUARD_Scanner {
 		$max_bytes = max( MB_IN_BYTES, (int) ( $context['max_bytes'] ?? 5 * MB_IN_BYTES ) );
 		$excerpt = '';
 		$line = 0;
+		$file_status = 'scanned';
+		if ( $size > $max_bytes && self::content_scannable( $relative_lower, $size ) ) { $file_status = 'content_limited'; }
 		if ( $size <= $max_bytes && self::content_scannable( $relative_lower, $size ) ) {
-			$content = @file_get_contents( $absolute ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			if ( is_string( $content ) ) {
+			$content = @file_get_contents( $absolute, false, null, 0, $max_bytes + 1 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( is_string( $content ) && strlen( $content ) <= $max_bytes && strlen( $content ) === $size ) {
 				$analysis = self::analyse_content( $content, (string) $row->relative_path );
 				$rules = array_merge( $rules, $analysis['rules'] );
-				$rules = array_merge( $rules, self::linked_backdoor_loader_rules( $content, $absolute, $analysis['rules'] ) );
+				$rules = array_merge( $rules, self::linked_backdoor_loader_rules( $content, $absolute, $analysis['rules'], 'custom' === (string) $scan->scan_type ? $context : null ) );
 				// Only reclassify a location-only finding after the complete content analysis.
 				$rules = self::contextual_location_rules( $rules, $content, (string) $row->relative_path );
 				$excerpt = $analysis['excerpt'];
@@ -1069,7 +1078,7 @@ final class WPGUARD_Scanner {
 						$line = (int) $htaccess_analysis['line'];
 					}
 				}
-			}
+			} else { $file_status = 'content_limited'; }
 		}
 
 		$rules = self::deduplicate_rules( $rules );
@@ -1077,7 +1086,7 @@ final class WPGUARD_Scanner {
 			$score = self::aggregate_score( $rules );
 			self::add_finding( (int) $scan->id, $score, (string) $row->relative_path, $hash, $size, $mtime, $rules, $excerpt, $checksum_status, $line );
 		}
-		$wpdb->update( self::scan_files_table(), array( 'status' => 'scanned', 'actual_hash' => $hash ), array( 'id' => (int) $row->id ) );
+		$wpdb->update( self::scan_files_table(), array( 'status' => $file_status, 'actual_hash' => $hash ), array( 'id' => (int) $row->id ) );
 	}
 
 	/**
@@ -1277,38 +1286,48 @@ final class WPGUARD_Scanner {
 	 * @param array<int,array<string,mixed>> $source_rules
 	 * @return array<int,array<string,mixed>>
 	 */
-	private static function linked_backdoor_loader_rules( string $source, string $absolute, array $source_rules ): array {
-		$has_loader = false;
+	private static function linked_backdoor_loader_rules( string $source, string $absolute, array $source_rules, ?array $custom_context = null ): array {
+		if ( ! preg_match( '~\b(?:include|require)(?:_once)?\b~i', $source ) ) { return array(); }
+		$view = WPGUARD_Behavioural_Heuristics::php_executable_view( $source );
+		
+		$legacy = false;
+		$review = false;
 		foreach ( $source_rules as $rule ) {
-			if ( 'unusual_wordpress_php_loader' === (string) ( $rule['code'] ?? '' ) ) {
-				$has_loader = true;
-				break;
-			}
+			$legacy = $legacy || 'unusual_wordpress_php_loader' === ( $rule['code'] ?? '' );
+			$review = $review || (int) ( $rule['score'] ?? 0 ) >= 50;
 		}
-		if ( ! $has_loader || ! preg_match_all( '/[\'\"]\/?(wp-[a-f0-9]{5,16}\.php)[\'\"]/i', $source, $matches ) ) {
-			return array();
+		if ( ! $review ) { return array(); }
+		$root = WPGUARD_Filesystem::wordpress_root_dir();
+		if ( '' === $root || false === realpath( $root ) ) { return array(); }
+		$pattern = <<<'REGEX'
+~\b(?:include|require)(?:_once)?\s*\(?\s*(?:__DIR__|dirname\s*\(\s*__FILE__\s*\))\s*\.\s*(['"])/([a-zA-Z0-9_.-]{1,100}\.php)\1\s*\)?\s*;~i
+REGEX;
+		if ( $legacy ) {
+			// Preserve the original randomly named sibling-loader case, but not arbitrary path strings.
+			$pattern = <<<'REGEX'
+~\b(?:include|require)(?:_once)?\s*\(?\s*(?:(?:__DIR__|dirname\s*\(\s*__FILE__\s*\))\s*\.\s*)?(['"])/?(wp-[a-f0-9]{5,16}\.php)\1\s*\)?\s*;~i
+REGEX;
 		}
-		foreach ( array_unique( $matches[1] ) as $filename ) {
+		$cursor = 0;
+		$seen = array();
+		for ( $i = 0; $i < 8 && preg_match( $pattern, $source, $match, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+			$start = (int) $match[0][1];
+			$cursor = $start + strlen( $match[0][0] );
+			if ( ' ' === ( $view[$start] ?? ' ' ) ) { continue; }
+			$filename = $match[2][0];
 			$target = dirname( $absolute ) . '/' . $filename;
-			if ( is_link( $target ) || ! is_file( $target ) || ! is_readable( $target ) ) {
-				continue;
-			}
-			$size = @filesize( $target ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			if ( false === $size || $size > 512 * 1024 ) {
-				continue;
-			}
-			$body = @file_get_contents( $target ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			if ( ! is_string( $body ) ) {
-				continue;
-			}
+			if ( isset( $seen[$target] ) || is_link( $target ) || ! is_file( $target ) || ! is_readable( $target ) ) { continue; }
+			$seen[$target] = true;
+			$real = realpath( $target );
+			if ( false === $real || $real === realpath( $absolute ) || ! self::custom_real_path_inside( $target, $root ) || self::is_quarantine_path( self::relative_path( $real ) ) || ( null !== $custom_context && ! self::custom_path_allowed( $real, $custom_context ) ) ) { continue; }
+			$size = @filesize( $real ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( false === $size || $size > 512 * 1024 ) { continue; }
+			$body = @file_get_contents( $real, false, null, 0, 512 * 1024 + 1 ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			if ( ! is_string( $body ) || strlen( $body ) > 512 * 1024 ) { continue; }
 			$result = WPGUARD_Behavioural_Heuristics::analyse( $body, $filename );
 			foreach ( $result['rules'] as $rule ) {
 				if ( (int) ( $rule['score'] ?? 0 ) >= 100 ) {
-					return array( array(
-						'code' => 'loader_references_detected_backdoor',
-						'label' => __( 'This PHP loader includes a sibling file with confirmed high-confidence backdoor behaviour.', 'hard-guard-security' ),
-						'score' => 110,
-					) );
+					return array( array( 'code' => 'loader_references_detected_backdoor', 'label' => __( 'This PHP loader references a sibling file with high-scoring backdoor indicators. Review both files.', 'hard-guard-security' ), 'score' => $legacy ? 110 : 90 ) );
 				}
 			}
 		}
@@ -1348,6 +1367,12 @@ final class WPGUARD_Scanner {
 			$javascript = WPGUARD_Behavioural_Heuristics::analyse_javascript( $content, $js_standalone );
 			$rules = array_merge( $rules, $javascript['rules'] );
 			if ( null !== $javascript['offset'] ) { $first_offset = self::earlier_offset( $first_offset, $javascript['offset'] ); }
+		}
+
+		if ( $is_php_code || in_array( $extension, array( 'html', 'htm', 'svg' ), true ) ) {
+			$markup = WPGUARD_Behavioural_Heuristics::analyse_markup( $content, $is_php_code );
+			$rules = array_merge( $rules, $markup['rules'] );
+			if ( null !== $markup['offset'] ) { $first_offset = self::earlier_offset( $first_offset, $markup['offset'] ); }
 		}
 
 		/*
@@ -1429,11 +1454,13 @@ final class WPGUARD_Scanner {
 		 * A PHP marker hidden in a static/media file is a strong signal. Limit
 		 * this to extensions where PHP examples are not normal content.
 		 */
-		if ( ! self::is_code_extension( $relative_lower ) && self::hidden_php_target( $relative_lower ) && preg_match( '/<\?php(?:\s|$)|<\?=|<\?(?=\s+(?:\$|echo\b|eval\b|include\b|require\b))/i', $content, $hidden, PREG_OFFSET_CAPTURE ) ) {
+		if ( ! self::is_code_extension( $relative_lower ) && self::hidden_php_target( $relative_lower ) && false !== ( $hidden_offset = self::hidden_php_offset( $content, $relative_lower ) ) ) {
 			$rules[] = array( 'code' => 'php_hidden_in_static_file', 'label' => __( 'PHP code marker found inside a static or media file.', 'hard-guard-security' ), 'score' => 95 );
 			if ( null === $first_offset ) {
-				$first_offset = (int) $hidden[0][1];
+				$first_offset = $hidden_offset;
 			}
+		} elseif ( self::image_extension( $relative_lower ) && false !== strpos( $content, '<?=' ) ) {
+			$rules[] = array( 'code' => 'binary_image_marker_review', 'label' => __( 'An ambiguous short PHP marker occurs in binary image data; review if the image is unexpected.', 'hard-guard-security' ), 'score' => 5 );
 		}
 
 		/*
@@ -1448,7 +1475,7 @@ final class WPGUARD_Scanner {
 
 		$first_offset = null === $first_offset ? 0 : (int) $first_offset;
 		$line = 1 + substr_count( substr( $content, 0, $first_offset ), "\n" );
-		$excerpt = empty( $rules ) ? '' : self::safe_excerpt( $content, $first_offset, $relative_path );
+		$excerpt = empty( $rules ) ? '' : ( self::image_extension( $relative_lower ) ? '[Binary image excerpt omitted.]' : self::safe_excerpt( $content, $first_offset, $relative_path ) );
 		return array( 'rules' => self::deduplicate_rules( $rules ), 'excerpt' => $excerpt, 'line' => $line );
 	}
 
@@ -1462,6 +1489,10 @@ final class WPGUARD_Scanner {
 	private static function sc_persistence_location_rules( string $relative_lower ): array {
 		$relative_lower = strtolower( self::clean_relative( $relative_lower ) );
 		$rules = array();
+
+		if ( 'wp-includes/wp-vcd.php' === $relative_lower ) {
+			$rules[] = array( 'code' => 'wp_vcd_observed_core_path', 'label' => __( 'File matches a historically reported WP-VCD path. Verify its contents and provenance.', 'hard-guard-security' ), 'score' => 80 );
+		}
 
 		if ( in_array( $relative_lower, array( 'wp-content/mu-plugins/hyper-engine-kit.php', 'wp-content/plugins/hyper-engine-kit/hyper-engine-kit.php' ), true ) ) {
 			$rules[] = array(
@@ -1624,20 +1655,24 @@ final class WPGUARD_Scanner {
 		}
 
 		if ( $is_config ) {
-			if ( preg_match( '~^\s*(?:php_value\s+)?auto_prepend_file\s*(?:=|\s)\s*["\']?[^"\'\r\n]*[\\\\/]\.[^\\\\/\r\n]+\.php\b~im', $content, $prepend, PREG_OFFSET_CAPTURE ) ) {
-				$rules[] = array(
-					'code'  => 'sc_hidden_auto_prepend',
-					'label' => __( 'PHP auto_prepend_file points to a hidden dot-prefixed PHP loader, matching the SC bootstrap persistence pattern.', 'hard-guard-security' ),
-					'score' => 120,
-				);
-				$first_offset = self::earlier_offset( $first_offset, (int) $prepend[0][1] );
-			} elseif ( preg_match( '/^\s*(?:php_value\s+)?auto_prepend_file\s*(?:=|\s)\s*[^\r\n]+/im', $content, $prepend, PREG_OFFSET_CAPTURE ) ) {
-				$rules[] = array(
-					'code'  => 'php_auto_prepend_config',
-					'label' => __( 'Server configuration enables PHP auto_prepend_file. Verify that the prepended file is expected and trusted.', 'hard-guard-security' ),
-					'score' => 70,
-				);
-				$first_offset = self::earlier_offset( $first_offset, (int) $prepend[0][1] );
+			// Interpret each directive independently; an empty or disabled value is not a loader.
+			$pattern = <<<'REGEX'
+~^[ \t]*(?:(?:php_admin_value|php_value)[ \t]+)?(auto_prepend_file|auto_append_file)[ \t]*(?:=[ \t]*|[ \t]+)([^\r\n]*)~im
+REGEX;
+			if ( preg_match_all( $pattern, $content, $directives, PREG_SET_ORDER | PREG_OFFSET_CAPTURE ) ) {
+				foreach ( $directives as $directive ) {
+					$value = trim( $directive[2][0] );
+					if ( preg_match( '~^([\'"])(.*?)\1(?:[ \t]*(?:[;#].*)?)$~', $value, $quoted ) ) { $value = $quoted[2]; }
+					else { $value = trim( (string) preg_replace( '~[ \t]+[;#].*$|^[;#].*$~', '', $value ) ); }
+					if ( in_array( strtolower( $value ), array( '', 'none', 'off', 'false', '0', 'null' ), true ) ) { continue; }
+					$hidden = preg_match( '~[\\\\/]\.[^\\\\/\r\n]+\.php\b~i', $value );
+					$rules[] = array(
+						'code' => $hidden ? 'sc_hidden_auto_prepend' : ( 'auto_prepend_file' === strtolower( $directive[1][0] ) ? 'php_auto_prepend_config' : 'htaccess_auto_prepend_append' ),
+						'label' => $hidden ? __( 'PHP configuration references a hidden dot-prefixed loader. Verify the file.', 'hard-guard-security' ) : __( 'PHP configuration enables an automatic file loader. Verify that the referenced file is expected and trusted.', 'hard-guard-security' ),
+						'score' => $hidden ? 120 : 70,
+					);
+					$first_offset = self::earlier_offset( $first_offset, (int) $directive[0][1] );
+				}
 			}
 		}
 
@@ -1882,6 +1917,7 @@ final class WPGUARD_Scanner {
 			'double_extension',
 			'sc_observed_backdoor_plugin_path',
 			'sc_observed_shim_path',
+			'wp_vcd_observed_core_path',
 			'hidden_php_wp_content_root',
 			'unexpected_php_wp_content_root',
 			'hidden_php_mu_plugins',
@@ -1894,8 +1930,9 @@ final class WPGUARD_Scanner {
 		$has_non_location_rule = false;
 		$strong_content_rule = false;
 		foreach ( $rules as $rule ) {
-			$scores[] = max( 0, (int) ( $rule['score'] ?? 0 ) );
 			$code = sanitize_key( (string) ( $rule['code'] ?? '' ) );
+			$group = WPGUARD_Behavioural_Heuristics::risk_group( $code );
+			$scores[ $group ] = max( $scores[ $group ] ?? 0, (int) ( $rule['score'] ?? 0 ) );
 			if ( '' !== $code && ! in_array( $code, $location_only_codes, true ) ) {
 				$has_non_location_rule = true;
 				if ( (int) ( $rule['score'] ?? 0 ) >= 90 ) { $strong_content_rule = true; }
@@ -1954,6 +1991,14 @@ final class WPGUARD_Scanner {
 	 */
 	public static function finding_rule_label( string $code, string $stored_label = '' ): string {
 		switch ( sanitize_key( $code ) ) {
+			case 'wp_vcd_observed_core_path':
+				return __( 'File matches a historically reported WP-VCD path. Verify its contents and provenance.', 'hard-guard-security' );
+			case 'markup_verification_decoded_clipboard':
+				return __( 'A verification or browser-update prompt accompanies clipboard writing, decoding and event handling. Review for deceptive instructions.', 'hard-guard-security' );
+			case 'js_checkout_decoded_transport':
+				return __( 'A payment-field selector occurs near event handling and a request to a decoded destination. Review payment integration.', 'hard-guard-security' );
+			case 'js_decoded_chain_execution':
+				return __( 'A decoded JavaScript value reaches dynamic execution through simple local aliases.', 'hard-guard-security' );
 			case 'php_request_alias_include':
 				return __( 'A request-derived variable appears to reach an include or require expression.', 'hard-guard-security' );
 			case 'js_decoded_alias_execution':
@@ -1970,6 +2015,22 @@ final class WPGUARD_Scanner {
 				return __( 'JavaScript combines decoding with a browser navigation operation. Review the destination.', 'hard-guard-security' );
 			case 'js_form_collection_transport':
 				return __( 'JavaScript combines form data collection, event handling, decoding and outbound requests. Review the destination and purpose.', 'hard-guard-security' );
+			case 'js_form_decoded_transport':
+				return __( 'Form collection occurs near a request with a decoded destination. Review the destination and data flow.', 'hard-guard-security' );
+			case 'js_decoded_attribute_gated_loader':
+				return __( 'JavaScript decodes script metadata, removes an attribute and inserts a script alongside visitor-selection logic. Review the destination.', 'hard-guard-security' );
+			case 'php_remote_response_eval':
+				return __( 'A retrieved response appears to reach PHP code evaluation through a local assignment chain.', 'hard-guard-security' );
+			case 'php_encrypted_remote_execution_review':
+				return __( 'PHP combines decryption, remote response retrieval and dynamic code evaluation. Review the source and data flow.', 'hard-guard-security' );
+			case 'js_decoded_script_insertion':
+				return __( 'JavaScript assigns a decoded source to a script element and inserts it into the document. Review the source.', 'hard-guard-security' );
+			case 'markup_hidden_external_links':
+				return __( 'A hidden markup element contains multiple external link destinations. Review for injected SEO spam.', 'hard-guard-security' );
+			case 'markup_hidden_external_iframe':
+				return __( 'Hidden markup contains an iframe loading an external URL.', 'hard-guard-security' );
+			case 'php_request_alias_chain':
+				return __( 'A request-derived value reaches a dangerous PHP operation through simple variable assignments.', 'hard-guard-security' );
 			case 'hidden_admin_persistence':
 				return __( 'Creates privileged WordPress users while hiding accounts from user lists.', 'hard-guard-security' );
 			case 'admin_account_resurrection':
@@ -1993,7 +2054,7 @@ final class WPGUARD_Scanner {
 			case 'unusual_wordpress_php_loader':
 				return __( 'PHP file loads a randomly named local wp-*.php file.', 'hard-guard-security' );
 			case 'loader_references_detected_backdoor':
-				return __( 'This PHP loader includes a sibling file with confirmed high-confidence backdoor behaviour.', 'hard-guard-security' );
+				return __( 'This PHP loader references a sibling file with high-scoring backdoor indicators. Review both files.', 'hard-guard-security' );
 			case 'security_ui_concealment':
 				return __( 'Admin JavaScript conceals Wordfence scan exclusions from the settings form.', 'hard-guard-security' );
 			case 'unexpected_executable_core_file':
@@ -2121,6 +2182,11 @@ final class WPGUARD_Scanner {
 	/** @return array<int,string> */
 	private static function finding_rule_codes(): array {
 		return array(
+			'js_decoded_chain_execution',
+			'js_checkout_decoded_transport',
+			'markup_verification_decoded_clipboard',
+			'wp_vcd_observed_core_path',
+
 			'php_request_alias_include',
 			'js_decoded_alias_execution',
 			'php_request_alias_execution',
@@ -2129,6 +2195,14 @@ final class WPGUARD_Scanner {
 			'js_obfuscated_execution',
 			'js_obfuscated_redirect',
 			'js_form_collection_transport',
+			'js_form_decoded_transport',
+			'js_decoded_attribute_gated_loader',
+			'php_remote_response_eval',
+			'php_encrypted_remote_execution_review',
+			'js_decoded_script_insertion',
+			'markup_hidden_external_links',
+			'markup_hidden_external_iframe',
+			'php_request_alias_chain',
 			'unexpected_executable_core_file',
 			'context_sucuri_data_file',
 			'context_retired_security_headers',
@@ -2180,6 +2254,11 @@ final class WPGUARD_Scanner {
 	/** @return array<int,string> */
 	private static function finding_rule_source_texts(): array {
 		return array(
+			'A decoded JavaScript value reaches dynamic execution through simple local aliases.',
+			'A payment-field selector occurs near event handling and a request to a decoded destination. Review payment integration.',
+			'A verification or browser-update prompt accompanies clipboard writing, decoding and event handling. Review for deceptive instructions.',
+			'File matches a historically reported WP-VCD path. Verify its contents and provenance.',
+
 			'A request-derived variable appears to reach an include or require expression.',
 			'A decoded JavaScript variable appears to reach dynamic code execution.',
 			'A request-derived variable appears to reach a dangerous execution function.',
@@ -2188,6 +2267,14 @@ final class WPGUARD_Scanner {
 			'JavaScript combines several decoding techniques with dynamic code execution.',
 			'JavaScript combines decoding with a browser navigation operation. Review the destination.',
 			'JavaScript combines form data collection, event handling, decoding and outbound requests. Review the destination and purpose.',
+			'Form collection occurs near a request with a decoded destination. Review the destination and data flow.',
+			'JavaScript decodes script metadata, removes an attribute and inserts a script alongside visitor-selection logic. Review the destination.',
+			'A retrieved response appears to reach PHP code evaluation through a local assignment chain.',
+			'PHP combines decryption, remote response retrieval and dynamic code evaluation. Review the source and data flow.',
+			'JavaScript assigns a decoded source to a script element and inserts it into the document. Review the source.',
+			'A hidden markup element contains multiple external link destinations. Review for injected SEO spam.',
+			'Hidden markup contains an iframe loading an external URL.',
+			'A request-derived value reaches a dangerous PHP operation through simple variable assignments.',
 			'Unexpected executable file in a WordPress core directory.',
 			'Recognized Sucuri protected data file; no other scanner indicators detected. This is not an integrity verification.',
 			'Recognized retired security-header placeholder containing only comments. No executable statements detected.',
@@ -2262,7 +2349,7 @@ final class WPGUARD_Scanner {
 				'modified_at'     => $mtime > 0 ? gmdate( 'Y-m-d H:i:s', $mtime ) : null,
 				'line_number'     => max( 0, $line ),
 				'rules'           => wp_json_encode( $rules, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ),
-				'excerpt'         => $excerpt,
+				'excerpt'         => WPGUARD_Behavioural_Heuristics::safe_report_excerpt( $excerpt, 0, $relative_path ),
 				'checksum_status' => sanitize_key( $checksum_status ),
 				'status'          => $status,
 				'created_at'      => current_time( 'mysql', true ),
@@ -2360,12 +2447,17 @@ final class WPGUARD_Scanner {
 		if ( 'custom' !== (string) $scan->scan_type || ! empty( self::decode_context( $scan )['database_scan']['enabled'] ) ) {
 			WPGUARD_Database_Scanner::audit_security_posture( $scan_id );
 		}
-		$wpdb->update( self::scans_table(), array( 'status' => 'completed', 'stage' => 'completed', 'processed_files' => (int) $scan->total_files, 'current_file' => '', 'finished_at' => current_time( 'mysql', true ) ), array( 'id' => $scan_id ) );
+		$context = self::decode_context( $scan );
+		$db_state = (array) ( $context['database_scan'] ?? array() );
+		$unread_count = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM %i WHERE scan_id = %d AND status IN ('pending','missing','unreadable','content_limited')", self::scan_files_table(), $scan_id ) );
+		$incomplete = null === $unread_count || ! empty( $wpdb->last_error ) || (int) $unread_count > 0 || ! empty( $context['truncated'] ) || ! empty( $context['oversize_files'] ) || ! empty( $db_state['incomplete'] ) || ( ! empty( $db_state['enabled'] ) && empty( $db_state['completed'] ) );
+		$final_status = $incomplete ? 'incomplete' : 'completed';
+		$wpdb->update( self::scans_table(), array( 'status' => $final_status, 'stage' => $final_status, 'current_file' => '', 'finished_at' => current_time( 'mysql', true ), 'error_message' => $incomplete ? __( 'Some content was not fully analysed. Review scan limits and database coverage.', 'hard-guard-security' ) : '' ), array( 'id' => $scan_id ) );
 		$scan = self::get_scan( $scan_id );
 		$automatic = self::is_automatic_scan( $scan );
 		$actor = $automatic ? 'WP-Cron' : wp_get_current_user()->user_login;
-		$message = $automatic ? __( 'An automatic security scan completed.', 'hard-guard-security' ) : __( 'A manual security scan completed.', 'hard-guard-security' );
-		WPGUARD_Logger::log( 'scanner_completed', WPGUARD_IP::client_ip(), $actor, $message, array( 'scan_id' => $scan_id, 'findings' => (int) $scan->findings_count, 'critical' => (int) $scan->critical_count, 'high' => (int) $scan->high_count, 'vulnerabilities' => (int) ( $scan->vulnerability_count ?? 0 ), 'outdated' => (int) ( $scan->outdated_count ?? 0 ), 'database_findings' => WPGUARD_Database_Scanner::findings_count( $scan_id ), 'trigger' => $automatic ? 'automatic' : 'manual' ), false );
+		$message = $incomplete ? __( 'A security scan ended with incomplete coverage.', 'hard-guard-security' ) : ( $automatic ? __( 'An automatic security scan completed.', 'hard-guard-security' ) : __( 'A manual security scan completed.', 'hard-guard-security' ) );
+		WPGUARD_Logger::log( $incomplete ? 'scanner_incomplete' : 'scanner_completed', WPGUARD_IP::client_ip(), $actor, $message, array( 'scan_id' => $scan_id, 'findings' => (int) $scan->findings_count, 'critical' => (int) $scan->critical_count, 'high' => (int) $scan->high_count, 'vulnerabilities' => (int) ( $scan->vulnerability_count ?? 0 ), 'outdated' => (int) ( $scan->outdated_count ?? 0 ), 'database_findings' => WPGUARD_Database_Scanner::findings_count( $scan_id ), 'trigger' => $automatic ? 'automatic' : 'manual' ), false );
 		self::send_completion_notification( $scan );
 	}
 
@@ -2756,6 +2848,74 @@ final class WPGUARD_Scanner {
 	private static function image_extension( string $relative ): bool {
 		return in_array( strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) ), array( 'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'ico' ), true );
 	}
+	/** Keep high-confidence code markers; distinguish ambiguous short tags in raster data. */
+	private static function hidden_php_offset( string $content, string $relative ) {
+		$pattern = '/<\?php(?:\s|$)|<\?=|<\?(?=\s+(?:\$|echo\b|eval\b|include\b|require\b))/i';
+		$cursor = 0;
+		$markers = 0;
+		while ( preg_match( $pattern, $content, $match, PREG_OFFSET_CAPTURE, $cursor ) ) {
+			$offset = (int) $match[0][1];
+			$cursor = $offset + strlen( $match[0][0] );
+			if ( ++$markers > 16 ) { return $offset; }
+			if ( '<?=' !== $match[0][0] || ! self::image_extension( $relative ) || ! self::raster_payload_at( $content, $offset ) ) { return $offset; }
+			$sample = substr( $content, $cursor, 8192 );
+			$close = strpos( $sample, '?>' );
+			if ( false !== $close ) {
+				try { token_get_all( '<?=' . substr( $sample, 0, $close + 2 ), TOKEN_PARSE ); return $offset; }
+				catch ( ParseError $error ) { /* Not a syntactically valid PHP fragment. */ }
+			}
+			if ( ! preg_match( '/^>/', $sample ) && ! preg_match( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\xFF]/', substr( $sample, 0, 64 ) ) ) { return $offset; }
+			if ( preg_match( '/^\s*(?:\$|[\x27\x22(]|[a-z_][a-z0-9_]*\s*\()/i', $sample ) ) { return $offset; }
+		}
+		return false;
+	}
+
+	private static function raster_payload_at( string $data, int $offset ): bool {
+		$n = strlen( $data );
+		if ( 0 === strpos( $data, "\x89PNG\r\n\x1a\n" ) ) {
+			for ( $i = 8; $i + 12 <= $n; $i = $end ) {
+				$len = unpack( 'N', substr( $data, $i, 4 ) )[1];
+				$type = substr( $data, $i + 4, 4 ); $end = $i + 12 + $len;
+				if ( $end > $n || $end <= $i || 'IEND' === $type ) { return false; }
+				if ( $offset >= $i + 8 && $offset + 3 <= $end - 4 ) { return in_array( $type, array( 'IDAT', 'PLTE' ), true ); }
+			}
+		}
+		if ( in_array( substr( $data, 0, 6 ), array( 'GIF87a', 'GIF89a' ), true ) && $n >= 13 ) {
+			$i = 13; $packed = ord( $data[10] );
+			if ( $packed & 128 ) { $end = $i + 3 * ( 2 << ( $packed & 7 ) ); if ( $end > $n ) { return false; } if ( $offset >= $i && $offset + 3 <= $end ) { return true; } $i = $end; }
+			while ( $i < $n ) {
+				$kind = ord( $data[$i++] );
+				if ( 0x3b === $kind ) { return false; }
+				$image = 0x2c === $kind;
+				if ( $image ) {
+					if ( $i + 9 > $n ) { return false; } $packed = ord( $data[$i + 8] ); $i += 9;
+					if ( $packed & 128 ) { $end = $i + 3 * ( 2 << ( $packed & 7 ) ); if ( $end > $n ) { return false; } if ( $offset >= $i && $offset + 3 <= $end ) { return true; } $i = $end; }
+					++$i;
+				} elseif ( 0x21 === $kind ) { ++$i; } else { return false; }
+				while ( $i < $n ) { $len = ord( $data[$i++] ); if ( 0 === $len ) { break; } $end = $i + $len; if ( $end > $n ) { return false; } if ( $offset >= $i && $offset + 3 <= $end ) { return $image; } $i = $end; }
+			}
+		}
+		if ( 0 === strpos( $data, "\xff\xd8" ) ) {
+			$i = 2; $scan = false;
+			while ( $i < $n ) {
+				if ( $scan ) {
+					$marker = strpos( $data, "\xff", $i );
+					if ( false === $marker || $marker + 1 >= $n ) { return false; }
+					if ( $offset >= $i && $offset + 3 <= $marker ) { return true; }
+					$code = ord( $data[$marker + 1] );
+					if ( 0 === $code || ( $code >= 0xd0 && $code <= 0xd7 ) ) { $i = $marker + 2; continue; }
+					$i = $marker; $scan = false;
+				}
+				if ( $i + 1 >= $n || "\xff" !== $data[$i] ) { return false; }
+				while ( $i < $n && "\xff" === $data[$i] ) { ++$i; }
+				if ( $i + 2 >= $n ) { return false; } $code = ord( $data[$i++] );
+				if ( 0xd9 === $code ) { return false; }
+				$len = unpack( 'n', substr( $data, $i, 2 ) )[1]; if ( $len < 2 || $i + $len > $n ) { return false; }
+				$i += $len; $scan = 0xda === $code;
+			}
+		}
+		return false;
+	}
 
 	private static function hidden_php_target( string $relative ): bool {
 		$extension = strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) );
@@ -2793,15 +2953,7 @@ final class WPGUARD_Scanner {
 	}
 
 	private static function safe_excerpt( string $content, int $offset, string $relative ): string {
-		$basename = strtolower( basename( $relative ) );
-		if ( preg_match( '/^(?:wp-config|config|configuration)(?:\.php)?(?:\.|$)|^\.env(?:\.|$)/i', $basename ) ) {
-			return '[Excerpt hidden because this file may contain credentials or secret keys.]';
-		}
-		$start = max( 0, $offset - 160 );
-		$excerpt = substr( $content, $start, 420 );
-		$excerpt = preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', ' ', (string) $excerpt );
-		$excerpt = preg_replace( '/(?i)(password|passwd|secret|api[_-]?key|token)(\s*[=:>]\s*)[^\s,;\"\']+/', '$1$2[REDACTED]', (string) $excerpt );
-		return trim( (string) $excerpt );
+		return WPGUARD_Behavioural_Heuristics::safe_report_excerpt( $content, $offset, $relative );
 	}
 
 	/** @return array<string,mixed> */
@@ -2836,6 +2988,7 @@ final class WPGUARD_Scanner {
 		$labels = array(
 			'running'   => __( 'Running', 'hard-guard-security' ),
 			'completed' => __( 'Completed', 'hard-guard-security' ),
+			'incomplete' => __( 'Incomplete', 'hard-guard-security' ),
 			'stopped'   => __( 'Stopped', 'hard-guard-security' ),
 			'failed'    => __( 'Failed', 'hard-guard-security' ),
 		);
@@ -2914,6 +3067,7 @@ final class WPGUARD_Scanner {
 			'database'         => __( 'Scanning database content', 'hard-guard-security' ),
 			'vulnerabilities'  => __( 'Checking vulnerabilities and installed versions', 'hard-guard-security' ),
 			'completed'        => __( 'Completed', 'hard-guard-security' ),
+			'incomplete'       => __( 'Incomplete', 'hard-guard-security' ),
 			'stopped'          => __( 'Stopped', 'hard-guard-security' ),
 			'failed'           => __( 'Failed', 'hard-guard-security' ),
 		);

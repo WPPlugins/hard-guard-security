@@ -1,3 +1,28 @@
+= 1.18.14.32 =
+* Malware Scanner: Behavioural Heuristics Engine 3.3.1 stability update. Database progress now advances past intentionally excluded rows; failed content reads retry twice before marking the affected area incomplete.
+* Database batches adapt to PHP memory headroom. Partial records, size limits and failed areas are reported; no change to the default file-size limit.
+* Credential-like excerpts are conservatively hidden in both scanners. Raster image analysis distinguishes ambiguous binary short PHP markers from executable-looking fragments while retaining checks for metadata and appended content.
+
+= 1.18.14.31 =
+* Malware Scanner: Behavioural Heuristics Engine 3.3 refines JavaScript navigation review by requiring a bounded relationship between decoding and navigation, and associates security-setting concealment with an explicit selector. Ordinary URL handling and unrelated UI operations are not sufficient evidence.
+* Static analysis remains bounded and does not execute scanned code. No new API, external signature database, telemetry or required PHP extension. Test on staging before deployment.
+
+= 1.18.14.30 =
+* Malware Scanner: Behavioural Heuristics Engine 3.2 adds bounded JavaScript alias-chain analysis, contextual payment-field and deceptive-verification review, shared with the database scanner. Findings are indicators for review, not proof of malware.
+* Bounded PHP sibling-loader correlation, restricted to local files and selected custom scan scope; active plugin entries can be correlated with high-scoring file findings from the same scan. Adds narrow historical WP-VCD and SC path indicators.
+* No external signature feed, new API, telemetry or database tables. Test release: validate in a staging WordPress installation before deployment.
+
+= 1.18.14.29 =
+* Malware Scanner: Behavioural Heuristics Engine 3.1 adds contextual review of decoded script metadata and visitor-gated script insertion, shared by file and database scans. Inspired by public Sign1 research; not a family-complete signature.
+* Adds bounded static detection of retrieved PHP responses reaching eval through simple assignments, and contextual review of decryption, remote retrieval and dynamic evaluation. Related evidence is grouped to avoid inflated scores.
+* No scanned code is executed, no payload is retrieved, and no external malware database, API, telemetry or new PHP extension is added. Review findings manually; test on staging before release.
+
+= 1.18.14.28 =
+* Malware Scanner: Behavioural Heuristics Engine 3.0 shares static JavaScript and HTML analysis across file and database scans. Adds decoded script insertion, contextual form/transport review, and hidden markup detection based on actual element relationships.
+* Reduces warnings from escaped educational examples, ordinary dynamic analytics scripts, unrelated visible links and disabled PHP automatic-loader directives. Adds bounded PHP alias-chain analysis and groups overlapping risk evidence.
+* Database Scanner: overlapping 512 KiB windows, up to 2 MiB per record; reports records exceeding the byte limit. Structured analysis and HTML/JS parsing remain bounded approximations; findings require manual review.
+* No new tables, external signature database, API, or PHP extension. Static analysis only. Test on staging before production deployment.
+
 = 1.18.14.27 =
 * Live Traffic: 30-second heartbeats with small jitter, 15-second admin polling, 75-second online window, no overlapping requests, and bounded retry backoff on HTTP 429/network failures. Monitoring remains on-demand with a 40-second lease.
 * Live Traffic limits remain atomic (30 per IP bucket and 300 per site per 10 seconds). Existing counters use one conditional UPDATE per limit; new or denied counters may require an additional INSERT IGNORE. Authentication and other security counters are unchanged.

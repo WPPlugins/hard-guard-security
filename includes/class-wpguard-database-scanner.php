@@ -15,8 +15,11 @@ if ( ! defined( 'ABSPATH' ) ) {
  * changed by this class.
  */
 final class WPGUARD_Database_Scanner {
-	private const BATCH_SIZE       = 100;
-	private const MAX_VALUE_BYTES  = 524288; // 512 KiB per field; enough for code/content analysis without loading multi-megabyte builder blobs at once.
+	private const BATCH_SIZE       = 25;
+	private const MAX_RETRIES = 2;
+	private const MAX_VALUE_BYTES  = 524288; // 512 KiB per analysis window.
+	private const MAX_SCAN_BYTES = 2097152; // Bounded total bytes per record.
+	private const WINDOW_OVERLAP = 16384;
 	private const MAX_DECODE_BYTES = 131072; // 128 KiB per decoded payload.
 	private const MAX_FINDINGS     = 2000;
 	private const MAX_STRUCTURED_STRINGS = 80;
@@ -45,7 +48,7 @@ final class WPGUARD_Database_Scanner {
 		 * when the trigger body attempts to recreate privileged users.
 		 */
 		if ( empty( $db['persistence_metadata_checked'] ) ) {
-			self::scan_persistence_metadata( (int) $scan->id );
+			if ( ! self::scan_persistence_metadata( (int) $scan->id ) ) { $db['failed_targets']['persistence_metadata'] = true; }
 			$db['persistence_metadata_checked'] = true;
 			$context['database_scan'] = $db;
 			self::save_context( (int) $scan->id, $context, __( 'Checking database persistence metadata…', 'hard-guard-security' ) );
@@ -56,14 +59,36 @@ final class WPGUARD_Database_Scanner {
 		$target_index = max( 0, (int) ( $db['target_index'] ?? 0 ) );
 		if ( $target_index >= count( $targets ) ) {
 			$db['completed'] = true;
+			$db['incomplete'] = ! empty( $db['failed_targets'] ) || ! empty( $db['partial_rows'] ) || ! empty( $db['truncated'] );
 			$context['database_scan'] = $db;
-			self::save_context( (int) $scan->id, $context, __( 'Database malware scan completed', 'hard-guard-security' ) );
+			self::save_context( (int) $scan->id, $context, ! empty( $db['incomplete'] ) ? __( 'Database malware scan incomplete', 'hard-guard-security' ) : __( 'Database malware scan completed', 'hard-guard-security' ) );
 			return true;
 		}
 
 		$target = sanitize_key( (string) $targets[ $target_index ] );
 		$last_id = max( 0, (int) ( $db['last_ids'][ $target ] ?? 0 ) );
-		$rows = self::fetch_batch( $target, $last_id );
+		$batch_size = self::adaptive_batch_size();
+		if ( 0 === $batch_size ) {
+			$db['failed_targets'][$target] = true;
+			$db['incomplete'] = true;
+			$db['target_index'] = $target_index + 1;
+			$context['database_scan'] = $db;
+			self::save_context( (int) $scan->id, $context, __( 'Insufficient PHP memory for safe database analysis.', 'hard-guard-security' ) );
+			return false;
+		}
+		$rows = self::fetch_batch( $target, $last_id, $batch_size );
+		if ( null === $rows ) {
+			$db['retries'][ $target ] = (int) ( $db['retries'][ $target ] ?? 0 ) + 1;
+			if ( $db['retries'][ $target ] > self::MAX_RETRIES ) {
+				$db['failed_targets'][ $target ] = true;
+				$db['incomplete'] = true;
+				$db['target_index'] = $target_index + 1;
+			}
+			$context['database_scan'] = $db;
+			self::save_context( (int) $scan->id, $context, __( 'Database read failed; retrying or marking area incomplete.', 'hard-guard-security' ) );
+			return false;
+		}
+		unset( $db['retries'][ $target ] );
 		if ( empty( $rows ) ) {
 			$db['target_index'] = $target_index + 1;
 			$db['last_ids'][ $target ] = 0;
@@ -74,6 +99,8 @@ final class WPGUARD_Database_Scanner {
 
 		$last_seen = $last_id;
 		foreach ( $rows as $row ) {
+			$row_id = (int) ( 'options' === $target ? ( $row->option_id ?? 0 ) : ( 'posts' === $target ? ( $row->ID ?? 0 ) : ( $row->meta_id ?? 0 ) ) );
+			$last_seen = max( $last_seen, $row_id );
 			$record = self::normalise_row( $target, $row );
 			if ( empty( $record ) ) {
 				continue;
@@ -81,6 +108,12 @@ final class WPGUARD_Database_Scanner {
 			$last_seen = max( $last_seen, (int) $record['id'] );
 			$db['rows_scanned'] = max( 0, (int) ( $db['rows_scanned'] ?? 0 ) ) + 1;
 			$analysis = self::analyse_record( $record );
+			if ( 'options' === $target && 'active_plugins' === $record['key'] ) {
+				$files = $wpdb->get_results( $wpdb->prepare( "SELECT relative_path, score FROM %i WHERE scan_id = %d AND status = 'open' AND score >= 90 ORDER BY score DESC, id ASC LIMIT 200", WPGUARD_Scanner::findings_table(), (int) $scan->id ) );
+				if ( ! is_array( $files ) || ! empty( $wpdb->last_error ) ) { $db['failed_targets']['file_correlation'] = true; }
+				$analysis = self::correlate_active_plugins( $record, $analysis, (array) $files );
+			}
+			if ( ! empty( $analysis['partial'] ) ) { $db['partial_rows'] = (int) ( $db['partial_rows'] ?? 0 ) + 1; }
 			// Preserve a low-severity, name-only SC prefix observation in the
 			// report; other low-scoring records keep the existing 50-point cutoff.
 			if ( empty( $analysis['rules'] ) || ( (int) ( $analysis['score'] ?? 0 ) < 50 && ! self::is_sc_prefix_only_finding( $analysis ) ) ) {
@@ -88,11 +121,16 @@ final class WPGUARD_Database_Scanner {
 			}
 			if ( self::findings_count( (int) $scan->id ) >= self::MAX_FINDINGS ) {
 				$db['truncated'] = true;
+				$db['incomplete'] = true;
 				$db['completed'] = true;
 				$db['target_index'] = count( $targets );
 				break;
 			}
-			self::add_finding( (int) $scan->id, $record, $analysis );
+			if ( ! self::add_finding( (int) $scan->id, $record, $analysis ) ) { $db['failed_targets']['finding_storage'] = true; }
+		}
+		if ( $last_seen <= $last_id && ! empty( $rows ) ) {
+			$db['failed_targets'][ $target ] = true;
+			$db['target_index'] = $target_index + 1;
 		}
 		$db['last_ids'][ $target ] = $last_seen;
 		$context['database_scan'] = $db;
@@ -148,20 +186,38 @@ final class WPGUARD_Database_Scanner {
 		return $out;
 	}
 
+	/** Budget conservatively for database result buffers and the analysis window. */
+	private static function adaptive_batch_size(): int {
+		$raw = trim( (string) ini_get( 'memory_limit' ) );
+		if ( '-1' === $raw ) { return 8; }
+		$limit = (int) $raw;
+		$unit = strtolower( substr( $raw, -1 ) );
+		if ( 'g' === $unit ) { $limit *= 1024 * 1024 * 1024; }
+		elseif ( 'm' === $unit ) { $limit *= 1024 * 1024; }
+		elseif ( 'k' === $unit ) { $limit *= 1024; }
+		$available = max( 0, $limit - memory_get_usage( true ) - 16 * 1024 * 1024 );
+		return max( 0, min( self::BATCH_SIZE, (int) floor( $available / ( 3 * ( self::MAX_SCAN_BYTES + 1 ) ) ) ) );
+	}
+
+	private static function checked_results( $rows ): ?array {
+		global $wpdb;
+		return is_array( $rows ) && empty( $wpdb->last_error ) ? $rows : null;
+	}
+
 	/** @return object[] */
-	private static function fetch_batch( string $target, int $last_id ): array {
+	private static function fetch_batch( string $target, int $last_id, int $batch_size ): ?array {
 		global $wpdb;
 		if ( 'options' === $target ) {
 			/* option_name itself can be the IOC (for example sc_* control rows). */
-			return (array) $wpdb->get_results( $wpdb->prepare( 'SELECT option_id, option_name, option_value, autoload FROM %i WHERE option_id > %d ORDER BY option_id ASC LIMIT %d', $wpdb->options, $last_id, self::BATCH_SIZE ) );
+			return self::checked_results( $wpdb->get_results( $wpdb->prepare( 'SELECT option_id, option_name, LEFT(CAST(option_value AS BINARY), %d) AS option_value, autoload FROM %i WHERE option_id > %d ORDER BY option_id ASC LIMIT %d', self::MAX_SCAN_BYTES + 1, $wpdb->options, $last_id, $batch_size ) ) );
 		}
 		if ( 'posts' === $target ) {
-			return (array) $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type, post_status, post_title, post_content FROM %i WHERE ID > %d AND post_content <> '' AND post_type <> 'revision' ORDER BY ID ASC LIMIT %d", $wpdb->posts, $last_id, self::BATCH_SIZE ) );
+			return self::checked_results( $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type, post_status, post_title, LEFT(CAST(post_content AS BINARY), %d) AS post_content FROM %i WHERE ID > %d AND post_content <> '' AND post_type <> 'revision' ORDER BY ID ASC LIMIT %d", self::MAX_SCAN_BYTES + 1, $wpdb->posts, $last_id, $batch_size ) ) );
 		}
 		if ( 'postmeta' === $target ) {
-			return (array) $wpdb->get_results( $wpdb->prepare( "SELECT meta_id, post_id, meta_key, meta_value FROM %i WHERE meta_id > %d AND meta_value <> '' ORDER BY meta_id ASC LIMIT %d", $wpdb->postmeta, $last_id, self::BATCH_SIZE ) );
+			return self::checked_results( $wpdb->get_results( $wpdb->prepare( "SELECT meta_id, post_id, meta_key, LEFT(CAST(meta_value AS BINARY), %d) AS meta_value FROM %i WHERE meta_id > %d AND meta_value <> '' ORDER BY meta_id ASC LIMIT %d", self::MAX_SCAN_BYTES + 1, $wpdb->postmeta, $last_id, $batch_size ) ) );
 		}
-		return array();
+		return null;
 	}
 
 	/** @return array<string,mixed> */
@@ -212,9 +268,51 @@ final class WPGUARD_Database_Scanner {
 	 */
 	public static function analyse_record( array $record ): array {
 		$value = (string) ( $record['value'] ?? '' );
-		if ( strlen( $value ) > self::MAX_VALUE_BYTES ) {
-			$value = substr( $value, 0, self::MAX_VALUE_BYTES );
+		$length = strlen( $value );
+		$limit = min( $length, self::MAX_SCAN_BYTES );
+		$best = array( 'score' => 0, 'rules' => array(), 'excerpt' => '' );
+		for ( $start = 0; ; $start += self::MAX_VALUE_BYTES - self::WINDOW_OVERLAP ) {
+			$window = $record;
+			$window['value'] = substr( $value, $start, min( self::MAX_VALUE_BYTES, $limit - $start ) );
+			$result = self::analyse_window( $window );
+			// Keep the most serious coherent window, not a sum of unrelated findings.
+			if ( 0 === $start || $result['score'] > $best['score'] ) { $best = $result; }
+			if ( $start + self::MAX_VALUE_BYTES >= $limit ) { break; }
 		}
+		if ( '' !== $best['excerpt'] ) {
+			$privacy_check = WPGUARD_Behavioural_Heuristics::safe_report_excerpt( $value, 0, (string) ( $record['key'] ?? '' ) );
+			if ( 0 === strpos( $privacy_check, '[Excerpt hidden' ) ) { $best['excerpt'] = $privacy_check; }
+		}
+		$best['partial'] = $length > self::MAX_SCAN_BYTES;
+		return $best;
+	}
+
+	/** Correlate an exact active-plugin entry with high-scoring open file findings from this scan. */
+	private static function correlate_active_plugins( array $record, array $analysis, array $files ): array {
+		if ( 'options' !== ( $record['target'] ?? '' ) || 'active_plugins' !== ( $record['key'] ?? '' ) ) { return $analysis; }
+		$value = substr( (string) ( $record['value'] ?? '' ), 0, self::MAX_VALUE_BYTES );
+		if ( ! preg_match( '~^a:\d+:\{~', $value ) ) { return $analysis; }
+		$paths = array();
+		if ( preg_match_all( '~s:(\d{1,4}):"([a-zA-Z0-9_./-]{1,250}\.php)";~', $value, $entries, PREG_SET_ORDER ) ) {
+			foreach ( array_slice( $entries, 0, 1000 ) as $entry ) {
+				if ( (int) $entry[1] !== strlen( $entry[2] ) || '/' === $entry[2][0] || preg_match( '~(?:^|/)\.{1,2}(?:/|$)~', $entry[2] ) ) { continue; }
+				$paths['wp-content/plugins/' . $entry[2]] = true;
+			}
+		}
+		foreach ( array_slice( $files, 0, 200 ) as $file ) {
+			$path = (string) ( $file->relative_path ?? '' );
+			if ( (int) ( $file->score ?? 0 ) < 90 || ! isset( $paths[$path] ) ) { continue; }
+			$analysis['rules'][] = array( 'code' => 'db_active_plugin_file_correlation', 'label' => __( 'An active plugin entry matches a high-scoring open file finding from this scan. Review both findings.', 'hard-guard-security' ), 'score' => 80 );
+			$analysis['rules'] = self::deduplicate_rules( $analysis['rules'] );
+			$analysis['score'] = self::aggregate_score( $analysis['rules'] );
+			$analysis['excerpt'] = $path;
+			break;
+		}
+		return $analysis;
+	}
+
+	private static function analyse_window( array $record ): array {
+		$value = (string) ( $record['value'] ?? '' );
 
 		$rules = array();
 		$first_offset = null;
@@ -255,7 +353,15 @@ final class WPGUARD_Database_Scanner {
 
 		self::analyse_javascript( $value, $rules, $first_offset, $record, $safe_code_context );
 		self::analyse_hidden_markup( $value, $rules, $first_offset );
-		self::analyse_encoded_payloads( $value, $rules, $first_offset, $record );
+		if ( 'posts' !== (string) ( $record['target'] ?? '' ) || $php_behaviour_relevant ) {
+			self::analyse_encoded_payloads( $value, $rules, $first_offset, $record );
+		} else {
+			foreach ( WPGUARD_Behavioural_Heuristics::javascript_blocks( $value ) as $block ) {
+				$local_offset = null;
+				self::analyse_encoded_payloads( $block[0], $rules, $local_offset, $record );
+				if ( null !== $local_offset ) { $first_offset = self::earlier_offset( $first_offset, $block[1] + $local_offset ); }
+			}
+		}
 		self::analyse_structured_values( $value, $rules, $first_offset, $record );
 
 		$rules = self::deduplicate_rules( $rules );
@@ -285,6 +391,10 @@ final class WPGUARD_Database_Scanner {
 			return;
 		}
 		$key = (string) ( $record['key'] ?? '' );
+		if ( in_array( $key, array( 'active_plugins', 'active_sitewide_plugins' ), true ) && preg_match( '~^a:\d+:\{~', $value ) && preg_match( '~s:37:"hyper-engine-kit/hyper-engine-kit\.php";~', $value, $hit, PREG_OFFSET_CAPTURE ) ) {
+			$rules[] = array( 'code' => 'db_observed_active_plugin_path', 'label' => __( 'The active plugin list references a historically reported SC plugin path. Verify the installed files.', 'hard-guard-security' ), 'score' => 80 );
+			$first_offset = self::earlier_offset( $first_offset, (int) $hit[0][1] );
+		}
 		// Serialized manifests with multiple generated PHP replicas and injected
 		// loader locations are more specific than cache or backup option names.
 		if ( preg_match( '/wp-content\/(?:themes|plugins|mu-plugins|uploads)\/[^"\r\n;]{0,250}\/wp-[a-f0-9]{5,16}\.php/i', $value, $m, PREG_OFFSET_CAPTURE )
@@ -486,14 +596,14 @@ final class WPGUARD_Database_Scanner {
 
 	/**
 	 * Inspect database triggers related to WordPress users. This is best-effort:
-	 * hosts may deny access to information_schema.TRIGGERS, in which case the
-	 * normal database scan continues without error.
+	 * hosts may deny access to information_schema.TRIGGERS; the ordinary
+	 * scan continues with the metadata check explicitly marked incomplete.
 	 */
-	private static function scan_persistence_metadata( int $scan_id ): void {
+	private static function scan_persistence_metadata( int $scan_id ): bool {
 		global $wpdb;
 		$db_name = defined( 'DB_NAME' ) ? (string) DB_NAME : (string) ( $wpdb->dbname ?? '' );
 		if ( '' === $db_name ) {
-			return;
+			return false;
 		}
 		$users_table = (string) $wpdb->users;
 		$usermeta_table = (string) $wpdb->usermeta;
@@ -505,9 +615,8 @@ final class WPGUARD_Database_Scanner {
 				$usermeta_table
 			)
 		);
-		if ( ! is_array( $rows ) || empty( $rows ) ) {
-			return;
-		}
+		if ( null === self::checked_results( $rows ) ) { return false; }
+		$complete = count( $rows ) < 50;
 
 		foreach ( $rows as $row ) {
 			$statement = (string) ( $row->ACTION_STATEMENT ?? '' );
@@ -539,7 +648,7 @@ final class WPGUARD_Database_Scanner {
 					'action_timing'       => (string) ( $row->ACTION_TIMING ?? '' ),
 				),
 			);
-			self::add_finding(
+			if ( ! self::add_finding(
 				$scan_id,
 				$record,
 				array(
@@ -547,58 +656,39 @@ final class WPGUARD_Database_Scanner {
 					'rules'   => $rules,
 					'excerpt' => self::safe_excerpt( $statement, 0, $record ),
 				)
-			);
+			) ) { $complete = false; }
 		}
+		return $complete;
 	}
 
 	/** @param array<int,array<string,mixed>> $rules */
 	private static function analyse_javascript( string $value, array &$rules, ?int &$first_offset, array $record, bool $safe_code_context ): void {
-		$has_script = false !== stripos( $value, '<script' ) || preg_match( '/\b(?:window\.)?(?:location|document\.location)\b/i', $value );
-		if ( ! $has_script && ! preg_match( '/\b(?:eval|atob|String\.fromCharCode|document\.write|createElement)\s*\(/i', $value ) ) {
-			return;
-		}
+		$has_markup = (bool) preg_match( '~<[a-z!/][^>]*>~i', $value );
+		// Ordinary post text is not executable JS. Raw JS remains eligible in code storage.
+		$standalone = ! $has_markup && ( 'posts' !== (string) ( $record['target'] ?? '' ) || self::php_behaviour_relevant( $record ) );
+		$analysis = WPGUARD_Behavioural_Heuristics::analyse_javascript( $value, $standalone );
+		$rules = array_merge( $rules, $analysis['rules'] );
+		if ( null !== $analysis['offset'] ) { $first_offset = self::earlier_offset( $first_offset, $analysis['offset'] ); }
 
-		$has_redirect = preg_match( '/\b(?:window\.)?location(?:\.href|\.replace|\.assign)?\s*(?:=|\()|\bdocument\.location\s*=/i', $value, $redirect_match, PREG_OFFSET_CAPTURE );
-		$has_obfuscation = preg_match( '/\b(?:atob|String\.fromCharCode|unescape|eval|Function)\s*\(/i', $value, $obf_match, PREG_OFFSET_CAPTURE );
-		$external_urls = self::external_urls( $value );
-		if ( $has_redirect && $has_obfuscation ) {
-			$rules[] = array( 'code' => 'db_obfuscated_redirect', 'label' => __( 'Database JavaScript combines a redirect with code or URL obfuscation.', 'hard-guard-security' ), 'score' => ! empty( $external_urls ) ? 80 : 65 );
-			$first_offset = self::earlier_offset( $first_offset, (int) $redirect_match[0][1] );
-		}
-		if ( $has_redirect && ! $has_obfuscation && ! empty( $external_urls ) && 'options' === (string) ( $record['target'] ?? '' ) && ! $safe_code_context && self::context_risk_score( $record ) >= 8 ) {
-			$rules[] = array( 'code' => 'db_external_redirect_risky_option', 'label' => __( 'An unusually stored WordPress option contains JavaScript that redirects visitors to an external domain.', 'hard-guard-security' ), 'score' => 60 );
-			$first_offset = self::earlier_offset( $first_offset, (int) $redirect_match[0][1] );
-		}
-		if ( preg_match( '/\beval\s*\(\s*(?:atob|unescape|decodeURIComponent)\s*\(/i', $value, $match, PREG_OFFSET_CAPTURE ) ) {
-			$rules[] = array( 'code' => 'db_obfuscated_js_execution', 'label' => __( 'Database JavaScript decodes data and immediately executes it.', 'hard-guard-security' ), 'score' => 85 );
-			$first_offset = self::earlier_offset( $first_offset, (int) $match[0][1] );
-		}
-		if ( preg_match( '/createElement\s*\(\s*[\'\"]script[\'\"]\s*\)/i', $value, $match, PREG_OFFSET_CAPTURE ) && preg_match( '/\.src\s*=|setAttribute\s*\(\s*[\'\"]src[\'\"]/i', $value ) && ( $has_obfuscation || ! empty( $external_urls ) ) ) {
-			$rules[] = array( 'code' => 'db_dynamic_remote_script', 'label' => __( 'Database JavaScript dynamically creates a script element and assigns a remote or obfuscated source.', 'hard-guard-security' ), 'score' => $safe_code_context ? 55 : 70 );
-			$first_offset = self::earlier_offset( $first_offset, (int) $match[0][1] );
+		// Retain context-specific external redirect review for risky options only.
+		if ( 'options' !== (string) ( $record['target'] ?? '' ) || $safe_code_context || self::context_risk_score( $record ) < 8 ) { return; }
+		$blocks = array();
+		if ( $standalone ) { $blocks[] = array( $value, 0 ); }
+		else { $blocks = WPGUARD_Behavioural_Heuristics::javascript_blocks( $value ); }
+		foreach ( $blocks as $block ) {
+			if ( preg_match( '~\b(?:window\.)?location(?:\.href|\.replace|\.assign)?\s*(?:=|\()\s*[\'"]https?://[^\'"]+~i', $block[0], $hit, PREG_OFFSET_CAPTURE ) && ! empty( self::external_urls( $hit[0][0] ) ) && ' ' !== ( WPGUARD_Behavioural_Heuristics::javascript_executable_view( $block[0] )[ (int) $hit[0][1] ] ?? ' ' ) ) {
+				$rules[] = array( 'code' => 'db_external_redirect_risky_option', 'label' => __( 'An unusually stored WordPress option contains JavaScript resembling an external redirect.', 'hard-guard-security' ), 'score' => 60 );
+				$first_offset = self::earlier_offset( $first_offset, (int) $block[1] + (int) $hit[0][1] );
+				break;
+			}
 		}
 	}
 
-	/** @param array<int,array<string,mixed>> $rules */
+	/** Use the same markup engine as the file scanner. */
 	private static function analyse_hidden_markup( string $value, array &$rules, ?int &$first_offset ): void {
-		if ( preg_match( '/<iframe\b[^>]*(?:width\s*=\s*[\'\"]?0|height\s*=\s*[\'\"]?0|display\s*:\s*none|visibility\s*:\s*hidden)[^>]*>/is', $value, $match, PREG_OFFSET_CAPTURE ) ) {
-			$iframe = (string) $match[0][0];
-			if ( ! self::is_standard_wordpress_oembed( $value, $iframe ) && ! empty( self::external_urls( $iframe ) ) ) {
-				$rules[] = array( 'code' => 'db_hidden_external_iframe', 'label' => __( 'Database content contains a hidden or zero-size iframe that loads an external URL.', 'hard-guard-security' ), 'score' => 80 );
-				$first_offset = self::earlier_offset( $first_offset, (int) $match[0][1] );
-			}
-		}
-		$hidden = preg_match( '/(?:display\s*:\s*none|visibility\s*:\s*hidden|left\s*:\s*-\s*(?:[1-9][0-9]{2,})px|text-indent\s*:\s*-\s*(?:[1-9][0-9]{2,})px)/i', $value, $hidden_match, PREG_OFFSET_CAPTURE );
-		if ( $hidden ) {
-			$urls = self::external_urls( $value );
-			if ( count( $urls ) >= 12 ) {
-				$rules[] = array( 'code' => 'db_hidden_link_injection', 'label' => __( 'Hidden database content contains many external links, which is consistent with injected SEO spam.', 'hard-guard-security' ), 'score' => 75 );
-				$first_offset = self::earlier_offset( $first_offset, (int) $hidden_match[0][1] );
-			} elseif ( count( $urls ) >= 5 ) {
-				$rules[] = array( 'code' => 'db_possible_hidden_link_injection', 'label' => __( 'Hidden database content contains multiple external links and should be reviewed for SEO spam.', 'hard-guard-security' ), 'score' => 55 );
-				$first_offset = self::earlier_offset( $first_offset, (int) $hidden_match[0][1] );
-			}
-		}
+		$analysis = WPGUARD_Behavioural_Heuristics::analyse_markup( $value );
+		$rules = array_merge( $rules, $analysis['rules'] );
+		if ( null !== $analysis['offset'] ) { $first_offset = self::earlier_offset( $first_offset, $analysis['offset'] ); }
 	}
 
 	/** @param array<int,array<string,mixed>> $rules */
@@ -671,7 +761,7 @@ final class WPGUARD_Database_Scanner {
 				$data = $decoded;
 			}
 		} elseif ( function_exists( 'is_serialized' ) && is_serialized( $value ) && ! preg_match( '/^[OC]:\d+:/', $trim ) ) {
-			$decoded = @unserialize( $value, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- Classes are disabled and only inspection of local DB content is performed.
+			$decoded = @unserialize( $value, array( 'allowed_classes' => false, 'max_depth' => 32 ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- Classes are disabled and only inspection of local DB content is performed.
 			if ( is_array( $decoded ) ) {
 				$data = $decoded;
 			}
@@ -680,14 +770,16 @@ final class WPGUARD_Database_Scanner {
 			return array();
 		}
 		$out = array();
-		self::flatten_strings( $data, $out );
+		$budget = 4096;
+		self::flatten_strings( $data, $out, $budget );
 		return $out;
 	}
 
 	/** @param mixed $value
 	 *  @param array<int,string> $out
 	 */
-	private static function flatten_strings( $value, array &$out ): void {
+	private static function flatten_strings( $value, array &$out, int &$budget, int $depth = 0 ): void {
+		if ( $depth >= 32 || --$budget < 0 ) { return; }
 		if ( count( $out ) >= self::MAX_STRUCTURED_STRINGS ) {
 			return;
 		}
@@ -701,30 +793,13 @@ final class WPGUARD_Database_Scanner {
 			return;
 		}
 		foreach ( $value as $item ) {
-			self::flatten_strings( $item, $out );
-			if ( count( $out ) >= self::MAX_STRUCTURED_STRINGS ) {
+			self::flatten_strings( $item, $out, $budget, $depth + 1 );
+			if ( $budget <= 0 || count( $out ) >= self::MAX_STRUCTURED_STRINGS ) {
 				break;
 			}
 		}
 	}
 
-	/**
-	 * Recognise the markup generated by WordPress' native oEmbed handler.
-	 *
-	 * WordPress intentionally renders its embed iframe as visibility:hidden until
-	 * wp-embed.js sizes it. Without this exemption, legitimate external embeds are
-	 * indistinguishable from the scanner's hidden-iframe heuristic. Requiring the
-	 * complete WordPress marker set keeps generic hidden iframes covered.
-	 */
-	private static function is_standard_wordpress_oembed( string $value, string $iframe ): bool {
-		$has_iframe_class = 1 === preg_match( '/\bclass\s*=\s*([\'\"])[^\'\"]*\bwp-embedded-content\b[^\'\"]*\1/i', $iframe );
-		$has_sandbox = 1 === preg_match( '/\bsandbox\s*=\s*([\'\"])[^\'\"]*\ballow-scripts\b[^\'\"]*\1/i', $iframe );
-		$has_restricted = 1 === preg_match( '/\bsecurity\s*=\s*([\'\"])restricted\1/i', $iframe );
-		$has_embed_src = 1 === preg_match( '/\bsrc\s*=\s*([\'\"])https?:\/\/[^\'\"<>\s]+\/embed\/(?:[^\'\"<>\s]*)?\1/i', $iframe );
-		$has_embed_blockquote = 1 === preg_match( '/<blockquote\b[^>]*\bclass\s*=\s*([\'\"])[^\'\"]*\bwp-embedded-content\b[^\'\"]*\1[^>]*>/i', $value );
-
-		return $has_iframe_class && $has_sandbox && $has_restricted && $has_embed_src && $has_embed_blockquote;
-	}
 
 	/** @return array<int,string> */
 	private static function external_urls( string $value ): array {
@@ -827,7 +902,8 @@ final class WPGUARD_Database_Scanner {
 	private static function aggregate_score( array $rules ): int {
 		$scores = array();
 		foreach ( $rules as $rule ) {
-			$scores[] = max( 0, (int) ( $rule['score'] ?? 0 ) );
+			$group = WPGUARD_Behavioural_Heuristics::risk_group( (string) ( $rule['code'] ?? '' ) );
+			$scores[ $group ] = max( $scores[ $group ] ?? 0, (int) ( $rule['score'] ?? 0 ) );
 		}
 		rsort( $scores, SORT_NUMERIC );
 		if ( empty( $scores ) ) {
@@ -856,25 +932,17 @@ final class WPGUARD_Database_Scanner {
 
 	/** @param array<string,mixed> $record */
 	private static function safe_excerpt( string $value, int $offset, array $record ): string {
-		$key = strtolower( (string) ( $record['key'] ?? '' ) );
-		if ( preg_match( '/(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)/i', $key ) ) {
-			return '[Excerpt hidden because this database field may contain credentials or secret tokens.]';
-		}
-		$start = max( 0, $offset - 140 );
-		$excerpt = substr( $value, $start, 420 );
-		$excerpt = preg_replace( '/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', ' ', (string) $excerpt );
-		$excerpt = preg_replace( '/(?i)(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)(\s*[=:>][\s\"\']*)[^\s,;\"\'<>]+/', '$1$2[REDACTED]', (string) $excerpt );
-		return trim( (string) $excerpt );
+		return WPGUARD_Behavioural_Heuristics::safe_report_excerpt( $value, $offset, (string) ( $record['key'] ?? '' ), 140 );
 	}
 
 	/** @param array<string,mixed> $record
 	 *  @param array<string,mixed> $analysis
 	 */
-	private static function add_finding( int $scan_id, array $record, array $analysis ): void {
+	private static function add_finding( int $scan_id, array $record, array $analysis ): bool {
 		global $wpdb;
 		$score = max( 0, (int) ( $analysis['score'] ?? 0 ) );
 		$severity = self::severity( $score );
-		$wpdb->insert(
+		return false !== $wpdb->insert(
 			self::table(),
 			array(
 				'scan_id'      => $scan_id,
@@ -886,7 +954,7 @@ final class WPGUARD_Database_Scanner {
 				'column_name'  => sanitize_key( (string) ( $record['column'] ?? '' ) ),
 				'context'      => wp_json_encode( isset( $record['context'] ) && is_array( $record['context'] ) ? $record['context'] : array() ),
 				'rules'        => wp_json_encode( (array) ( $analysis['rules'] ?? array() ) ),
-				'excerpt'      => (string) ( $analysis['excerpt'] ?? '' ),
+				'excerpt'      => WPGUARD_Behavioural_Heuristics::safe_report_excerpt( (string) ( $analysis['excerpt'] ?? '' ), 0, (string) ( $record['key'] ?? '' ) ),
 				'status'       => 'open',
 				'created_at'   => current_time( 'mysql', true ),
 			),
@@ -954,7 +1022,7 @@ final class WPGUARD_Database_Scanner {
 				'column'     => (string) $row->column_name,
 				'context'    => is_array( $context ) ? $context : array(),
 				'rules'      => is_array( $rules ) ? $rules : array(),
-				'excerpt'    => (string) $row->excerpt,
+				'excerpt'    => WPGUARD_Behavioural_Heuristics::safe_report_excerpt( (string) $row->excerpt, 0, (string) $row->record_key ),
 				'status'     => (string) $row->status,
 			);
 		}
@@ -985,7 +1053,7 @@ final class WPGUARD_Database_Scanner {
 	/** @param array<string,mixed> $context */
 	private static function save_context( int $scan_id, array $context, string $label ): void {
 		global $wpdb;
-		$wpdb->update( WPGUARD_Scanner::scans_table(), array( 'context' => wp_json_encode( $context ), 'current_file' => $label ), array( 'id' => $scan_id ) );
+		if ( false === $wpdb->update( WPGUARD_Scanner::scans_table(), array( 'context' => wp_json_encode( $context ), 'current_file' => $label ), array( 'id' => $scan_id ) ) ) { throw new RuntimeException( __( 'Could not save database scan progress.', 'hard-guard-security' ) ); }
 	}
 
 	private static function target_label( string $target ): string {

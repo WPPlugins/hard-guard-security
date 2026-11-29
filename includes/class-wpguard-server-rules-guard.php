@@ -356,7 +356,9 @@ final class WPGUARD_Server_Rules_Guard {
 				'code' => 'htaccess_auto_prepend_append',
 				'label' => __( '.htaccess configures PHP auto_prepend_file or auto_append_file.', 'hard-guard-security' ),
 				'score' => 85,
-				'pattern' => '/^\\s*(?:php_value|php_admin_value)\\s+auto_(?:prepend|append)_file\\s+(?!none\\b).+/im',
+				'pattern' => <<<'REGEX'
+~^[ \t]*(?:php_value|php_admin_value)[ \t]+auto_(?:prepend|append)_file[ \t]+(?![ \t]*(?:"(?:none|off|false|0|null)?"|'(?:none|off|false|0|null)?'|none|off|false|0|null)?[ \t]*(?:[#;][^\r\n]*)?\r?$)[ \t]*\S[^\r\n]*~im
+REGEX,
 			),
 		);
 		if ( $risky ) {

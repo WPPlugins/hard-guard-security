@@ -1635,7 +1635,7 @@ REGEX;
 					'code'    => 'decoder_execution_chain',
 					'label'   => __( 'Decoded or decompressed data is passed directly to eval() or assert().', 'hard-guard-security' ),
 					'score'   => 100,
-					'pattern' => '/\b(?:eval|assert)\s*\(\s*(?:@\s*)?(?:base64_decode|gzinflate|gzuncompress|str_rot13)\s*\(/i',
+					'pattern' => '/\b(?:eval|assert)\s*\(\s*+(?:@\s*+)?(?:base64_decode|gzinflate|gzuncompress|str_rot13)\s*\(/i',
 				),
 				array(
 					'code'    => 'indirect_decoder_execution',
@@ -2323,6 +2323,10 @@ REGEX;
 				return __( 'PHP writes an uploaded file to a client-supplied filename and emits a shell-upload success message.', 'hard-guard-security' );
 			case 'php_remote_payload_write':
 				return __( 'Request-controlled remote data is downloaded directly into an executable PHP file.', 'hard-guard-security' );
+			case 'php_nested_decoder_execution':
+				return __( 'PHP evaluates data passed through multiple nested decoding or decompression functions.', 'hard-guard-security' );
+			case 'php_obfuscated_webshell_capabilities':
+				return __( 'Obfuscated PHP global references occur with an unsafe upload and network or log-suppression operations. Review for a webshell.', 'hard-guard-security' );
 			case 'php_obfuscated_decoder_execution':
 				return __( 'PHP dynamically executes data processed by statically resolved decoder aliases.', 'hard-guard-security' );
 			case 'htaccess_malicious_script_whitelist':
@@ -2467,6 +2471,8 @@ REGEX;
 			'php_unsafe_upload_write',
 			'php_shell_upload_write',
 			'php_remote_payload_write',
+			'php_nested_decoder_execution',
+			'php_obfuscated_webshell_capabilities',
 			'php_obfuscated_decoder_execution',
 			'htaccess_malicious_script_whitelist',
 			'decoder_execution_chain',
@@ -2544,6 +2550,8 @@ REGEX;
 			'PHP writes an uploaded file directly to a client-supplied filename. Review authorization, file-type checks and destination.',
 			'PHP writes an uploaded file to a client-supplied filename and emits a shell-upload success message.',
 			'Request-controlled remote data is downloaded directly into an executable PHP file.',
+			'PHP evaluates data passed through multiple nested decoding or decompression functions.',
+			'Obfuscated PHP global references occur with an unsafe upload and network or log-suppression operations. Review for a webshell.',
 			'PHP dynamically executes data processed by statically resolved decoder aliases.',
 			'.htaccess denies broad script access but publicly grants access to a list of unusual PHP filenames.',
 			'Decoded or decompressed data is passed directly to eval() or assert().',

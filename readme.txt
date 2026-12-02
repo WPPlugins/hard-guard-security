@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.14.40
+Stable tag: 1.18.14.42
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -211,6 +211,12 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.14.42 =
+* Malware Scanner: Behavioural Heuristics Engine 3.3.8 – Webshell Detection & Performance Update. Add contextual review of interactive PHP shells, suspicious file managers, packed eval arguments and legacy executable replacements. Inspect legacy short-tag candidates statically even when short tags are disabled. Reduce redundant regex backtracking on long masked PHP literals. Preserve existing scan coverage and reporting. Findings are static review indicators; legitimate administration tools may require review. No new dependencies or database schema changes. Stop running scans before updating and test on staging.
+
+= 1.18.14.41 =
+* Malware Scanner: Behavioural Heuristics Engine 3.3.7 – Advanced Obfuscation Detection Update. Detect nested decoder execution and normalize short hexadecimal-escaped PHP identifiers without executing scanned code. Extend risky upload detection to numeric fields and correlate obfuscated global references with unsafe upload and network or log-suppression operations. Preserve previous rules, scan coverage and reporting. Static analysis is limited and does not guarantee detection of all obfuscated code. No new dependencies.
+
 = 1.18.14.40 =
 * Malware Scanner: Behavioural Heuristics Engine 3.3.6 – Legacy Webshell Detection Update. Correlate request-variable imports with variable system-command execution and interactive form fields or directory navigation. Add a conservative defacement review indicator for matching HTML title and metadata. Preserve upload detection, scan coverage and reporting. Static indicators do not establish authorization or complete data flow. No new dependencies.
 

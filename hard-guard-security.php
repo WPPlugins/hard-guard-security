@@ -3,7 +3,7 @@
  * Plugin Name: Hard Guard Security
  * Plugin URI: https://github.com/endriu7777/WP-Hard-Guard
  * Description: Login protection, 2FA, audit logs, local malware scanning, vulnerability monitoring, antispam, SSL diagnostics, and WordPress hardening.
- * Version: 1.18.14.40
+ * Version: 1.18.14.42
  * Requires at least: 7.0
  * Requires PHP: 7.4
  * Author: Andrzej Kupis
@@ -97,7 +97,7 @@ if ( defined( 'WPGUARD_VERSION' ) || defined( 'WPGUARD_FILE' ) || class_exists( 
 	return;
 }
 
-define( 'WPGUARD_VERSION', '1.18.14.40' );
+define( 'WPGUARD_VERSION', '1.18.14.42' );
 define( 'WPGUARD_FILE', __FILE__ );
 define( 'WPGUARD_DIR', plugin_dir_path( __FILE__ ) );
 define( 'WPGUARD_URL', plugin_dir_url( __FILE__ ) );

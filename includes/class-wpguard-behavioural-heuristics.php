@@ -3,7 +3,7 @@
  * Conservative, read-only WordPress persistence checks used by Malware Scanner.
  *
  * These rules detect conjunctions of suspicious operations rather than keywords
- * alone. They never execute, include, decode, or write scanned content.
+ * alone. They never execute, include, decompress, or write scanned content. Limited literal normalization is static only.
  *
  * @package Hard_Guard_Security
  */
@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class WPGUARD_Behavioural_Heuristics {
-	public const ENGINE_VERSION = '3.3.6';
+	public const ENGINE_VERSION = '3.3.8';
 
 	/** Hide credential-like excerpts before truncation; no raw secret in a clipped window. */
 	public static function safe_report_excerpt( string $value, int $offset, string $context = '', int $before = 160 ): string {
@@ -155,6 +155,9 @@ final class WPGUARD_Behavioural_Heuristics {
 		self::analyse_file_uploads( $source, $code, $rules, $first_offset );
 		self::analyse_legacy_webshell( $content, $code, $rules, $first_offset );
 		self::analyse_payload_loaders( $source, $code, $rules, $first_offset );
+		self::analyse_advanced_php_obfuscation( $content, $source, $code, $rules, $first_offset );
+		self::analyse_webshell_review( $content, $code, $rules, $first_offset );
+		self::analyse_short_tag_review( $content, $rules, $first_offset );
 
 		// Correlate independent executable indicators, never decrypt or fetch data.
 		// This is review evidence, not proof of a remote-to-eval data flow.
@@ -296,7 +299,7 @@ final class WPGUARD_Behavioural_Heuristics {
 			if ( preg_match( '~' . $variable . '\s*(?:[.+=-]?=)(?!=)|\bfunction\b|[{}]~i', $window, $boundary, PREG_OFFSET_CAPTURE ) ) {
 				$window = substr( $window, 0, (int) $boundary[0][1] );
 			}
-			if ( preg_match( '~\b(?i:eval|system|shell_exec|passthru|exec|popen|proc_open)\s*\(\s*@?\s*' . $variable . '(?![a-zA-Z0-9_])~', $window ) ) {
+			if ( preg_match( '~\b(?i:eval|system|shell_exec|passthru|exec|popen|proc_open)\s*\(\s*+@?\s*+' . $variable . '(?![a-zA-Z0-9_])~', $window ) ) {
 				self::append_rule( $rules, $offset, 'php_request_alias_execution', __( 'A request-derived variable appears to reach a dangerous execution function.', 'hard-guard-security' ), 100, $start );
 				break;
 			}
@@ -319,7 +322,7 @@ final class WPGUARD_Behavioural_Heuristics {
 					$tail = substr( $tail, strlen( $copy[0] ) );
 					continue;
 				}
-				if ( count( $tainted ) > 1 && preg_match( '~^\s*(?:@\s*)?(?:(?:eval|system|shell_exec|passthru|exec|popen|proc_open)\s*\(\s*|(?:include|include_once|require|require_once)\b\s*(?:\(\s*)?)(\$[a-zA-Z_][a-zA-Z0-9_]*)(?![a-zA-Z0-9_])~i', $tail, $sink ) && isset( $tainted[$sink[1]] ) ) {
+				if ( count( $tainted ) > 1 && preg_match( '~^\s*+(?:@\s*+)?(?:(?:eval|system|shell_exec|passthru|exec|popen|proc_open)\s*\(\s*|(?:include|include_once|require|require_once)\b\s*(?:\(\s*)?)(\$[a-zA-Z_][a-zA-Z0-9_]*)(?![a-zA-Z0-9_])~i', $tail, $sink ) && isset( $tainted[$sink[1]] ) ) {
 					self::append_rule( $rules, $offset, 'php_request_alias_chain', __( 'A request-derived value reaches a dangerous PHP operation through simple variable assignments.', 'hard-guard-security' ), 100, $start );
 				}
 				break;
@@ -419,10 +422,10 @@ REGEX;
 		// upload field. Literal keys are inspected only in the comment-free source;
 		// the executable view must independently confirm the complete call structure.
 		$pattern = <<<'REGEX'
-~(?<![\w$\\])(?:\\)?(?i:copy|move_uploaded_file|rename)\s*\(\s*\$_FILES\s*\[\s*(['"])([a-zA-Z0-9_.-]{1,128})\1\s*\]\s*\[\s*(['"])tmp_name\3\s*\]\s*,\s*\$_FILES\s*\[\s*(['"])([a-zA-Z0-9_.-]{1,128})\4\s*\]\s*\[\s*(['"])name\6\s*\]\s*\)~
+~(?<![\w$\\])(?:\\)?(?i:copy|move_uploaded_file|rename)\s*\(\s*\$_FILES\s*\[\s*(?:(['"])([a-zA-Z0-9_.-]{1,128})\1|([0-9]{1,10}))\s*\]\s*\[\s*(['"])tmp_name\4\s*\]\s*,\s*\$_FILES\s*\[\s*(?:(['"])([a-zA-Z0-9_.-]{1,128})\5|([0-9]{1,10}))\s*\]\s*\[\s*(['"])name\8\s*\]\s*\)~
 REGEX;
 		$structure = <<<'REGEX'
-~^(?:\\)?(?i:copy|move_uploaded_file|rename)\s*\(\s*\$_FILES\s*\[\s*\]\s*\[\s*\]\s*,\s*\$_FILES\s*\[\s*\]\s*\[\s*\]\s*\)$~D
+~^(?:\\)?(?i:copy|move_uploaded_file|rename)\s*\(\s*\$_FILES\s*\[\s*(?:[0-9]{1,10})?\s*\]\s*\[\s*\]\s*,\s*\$_FILES\s*\[\s*(?:[0-9]{1,10})?\s*\]\s*\[\s*\]\s*\)$~D
 REGEX;
 		$cursor = 0;
 		$best = null;
@@ -430,7 +433,7 @@ REGEX;
 			$start = (int) $hit[0][1];
 			$length = strlen( $hit[0][0] );
 			$cursor = $start + $length;
-			if ( $hit[2][0] !== $hit[5][0] || ! preg_match( $structure, substr( $code, $start, $length ) ) ) { continue; }
+			if ( ( '' !== $hit[2][0] ? $hit[2][0] : $hit[3][0] ) !== ( '' !== $hit[6][0] ? $hit[6][0] : $hit[7][0] ) || ! preg_match( $structure, substr( $code, $start, $length ) ) ) { continue; }
 			// Do not treat method calls, static calls, or namespaced lookalikes as native calls.
 			$before = substr( $code, max( 0, $start - 256 ), min( 256, $start ) );
 			if ( preg_match( '~(?:->|::|\\\\|\bfunction)\s*$~i', $before ) ) { continue; }
@@ -451,18 +454,185 @@ REGEX;
 		}
 	}
 
+	/** Inspect nested decoder calls and normalize only short, literal hexadecimal escapes. */
+	private static function analyse_advanced_php_obfuscation( string $content, string $source, string $code, array &$rules, ?int &$offset ): void {
+		// Match only actual nested calls in the executable view, not quoted examples.
+		$chain = <<<'REGEX'
+~\beval\s*\(\s*+((?:@?\s*+(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|hex2bin|htmlspecialchars_decode|html_entity_decode|urldecode|rawurldecode)\s*\(\s*+){2,12})~i
+REGEX;
+		if ( preg_match( $chain, $code, $hit, PREG_OFFSET_CAPTURE ) && preg_match_all( '~\b(?:base64_decode|gzinflate|gzuncompress|gzdecode|str_rot13|hex2bin)\s*\(~i', $hit[1][0] ) >= 2 ) {
+			self::append_rule( $rules, $offset, 'php_nested_decoder_execution', __( 'PHP evaluates data passed through multiple nested decoding or decompression functions.', 'hard-guard-security' ), 120, (int) $hit[0][1] );
+		}
+		// Fast gate: ordinary PHP never needs an additional tokenization pass.
+		if ( false === strpos( $source, '\x' ) || false === strpos( $code, '$_FILES' ) ) { return; }
+		$normalized = '';
+		$position = 0;
+		$global_count = 0;
+		$global_offset = null;
+		$changed = false;
+		foreach ( token_get_all( $content ) as $token ) {
+			$text = is_array( $token ) ? $token[1] : $token;
+			$length = strlen( $text );
+			$replacement = substr( $source, $position, $length );
+			// Only simple double-quoted identifier literals, never interpolated strings,
+			// arbitrary payloads, comments, or long embedded HTML. Preserve byte offsets.
+			if ( is_array( $token ) && T_CONSTANT_ENCAPSED_STRING === $token[0] && $length <= 512 && '"' === $text[0] && false !== strpos( $text, '\x' ) ) {
+				$body = substr( $text, 1, -1 );
+				if ( preg_match( '~^(?:[a-zA-Z0-9_]|\\\\x[0-9a-fA-F]{1,2})+$~D', $body ) ) {
+					$decoded = preg_replace_callback( '~\\\\x([0-9a-fA-F]{1,2})~', static function ( $m ) { return chr( hexdec( $m[1] ) ); }, $body );
+					if ( is_string( $decoded ) && preg_match( '~^[a-zA-Z0-9_]+$~D', $decoded ) ) {
+						$replacement = str_pad( '"' . $decoded . '"', $length, ' ' );
+						$changed = true;
+						if ( 'GLOBALS' === $decoded && '${' === substr( $code, max( 0, $position - 2 ), 2 ) ) {
+							++$global_count;
+							if ( null === $global_offset ) { $global_offset = $position - 2; }
+						}
+					}
+				}
+			}
+			$normalized .= $replacement;
+			$position += $length;
+		}
+		if ( ! $changed ) { return; }
+		// Reuse the same executable-code checks and original byte positions for upload detection.
+		$upload = array();
+		$upload_offset = null;
+		self::analyse_file_uploads( $normalized, $code, $upload, $upload_offset );
+		foreach ( $upload as $rule ) {
+			self::append_rule( $rules, $offset, $rule['code'], $rule['label'], $rule['score'], (int) $upload_offset );
+		}
+		// Obfuscated global indirection alone is not malware. Require a risky upload
+		// plus actual outbound HTTP operations or explicit error-log suppression.
+		$log_suppression = false;
+		if ( preg_match( '~\bini_set\s*\(\s*[\'\"]log_errors[\'\"]\s*,\s*0\s*\)~i', $normalized, $log_hit, PREG_OFFSET_CAPTURE ) ) {
+			$log_suppression = (bool) preg_match( '~^ini_set\s*\(\s*,\s*0\s*\)$~iD', substr( $code, $log_hit[0][1], strlen( $log_hit[0][0] ) ) );
+		}
+		if ( $global_count >= 4 && ! empty( $upload ) && ( ( preg_match( '~\bcurl_init\s*\(~i', $code ) && preg_match( '~\bcurl_exec\s*\(~i', $code ) ) || $log_suppression ) ) {
+			self::append_rule( $rules, $offset, 'php_obfuscated_webshell_capabilities', __( 'Obfuscated PHP global references occur with an unsafe upload and network or log-suppression operations. Review for a webshell.', 'hard-guard-security' ), 115, (int) $global_offset );
+		}
+	}
+
+	/** Static review of packed execution and independent webshell capabilities. */
+	private static function analyse_webshell_review( string $content, string $code, array &$rules, ?int &$offset ): void {
+		// Use lexer tokens to inspect actual eval arguments and legacy executable
+		// regular-expression replacements. Never evaluate or unpack the argument.
+		if ( preg_match( '~\b(?:eval|preg_replace)\s*\(~i', $code ) ) {
+			$tokens = token_get_all( $content );
+			$position = 0;
+			$count = count( $tokens );
+			$packed_reported = false;
+			$replacement_reported = false;
+			for ( $i = 0; $i < $count; ++$i ) {
+				$token = $tokens[$i];
+				$text = is_array( $token ) ? $token[1] : $token;
+				$start = $position;
+				$position += strlen( $text );
+				if ( ! is_array( $token ) || ' ' === ( $code[$start] ?? ' ' ) ) { continue; }
+				$is_eval = T_EVAL === $token[0];
+				$is_replace = T_STRING === $token[0] && 0 === strcasecmp( $text, 'preg_replace' );
+				if ( ! $is_eval && ! $is_replace ) { continue; }
+				if ( $is_replace && preg_match( '~(?:->|::|\\\\|\bfunction)\s*$~i', substr( $code, max( 0, $start - 128 ), min( 128, $start ) ) ) ) { continue; }
+				$j = $i + 1;
+				while ( $j < $count && is_array( $tokens[$j] ) && in_array( $tokens[$j][0], array( T_WHITESPACE, T_COMMENT, T_DOC_COMMENT ), true ) ) { ++$j; }
+				if ( '(' !== ( $tokens[$j] ?? null ) ) { continue; }
+				$depth = 1;
+				$arg = 0;
+				$pattern = '';
+				$large_literal = false;
+				$decoder = false;
+				for ( ++$j, $end = min( $count, $j + 512 ); $j < $end && $depth > 0; ++$j ) {
+					$part = $tokens[$j];
+					if ( is_string( $part ) ) {
+						if ( '(' === $part ) { ++$depth; }
+						elseif ( ')' === $part ) { --$depth; }
+						elseif ( ',' === $part && 1 === $depth ) { ++$arg; }
+						continue;
+					}
+					if ( T_CONSTANT_ENCAPSED_STRING === $part[0] ) {
+						if ( $is_replace && 0 === $arg && 1 === $depth && '' === $pattern && strlen( $part[1] ) <= 256 ) { $pattern = substr( $part[1], 1, -1 ); }
+						if ( ( $is_eval || 1 === $arg ) && strlen( $part[1] ) >= 1024 ) { $large_literal = true; }
+					}
+					if ( T_STRING === $part[0] && in_array( strtolower( $part[1] ), array( 'base64_decode', 'gzinflate', 'gzuncompress', 'gzdecode', 'str_rot13', 'hex2bin' ), true ) ) { $decoder = true; }
+				}
+				if ( $is_eval && $decoder ) {
+					self::append_rule( $rules, $offset, 'php_eval_decoder_review', __( 'Dynamic PHP evaluation contains a decoding or decompression operation. Review the origin of the evaluated data.', 'hard-guard-security' ), 100, $start );
+					break;
+				}
+				if ( $is_eval && $large_literal && ! $packed_reported ) {
+					self::append_rule( $rules, $offset, 'php_packed_eval_literal_review', __( 'PHP evaluates an expression containing a large literal. Review for packed or embedded executable code.', 'hard-guard-security' ), 85, $start );
+					$packed_reported = true;
+				}
+				// The historical /e modifier is executable only on older PHP releases.
+				if ( $is_replace && ! $replacement_reported && $large_literal && strlen( $pattern ) > 2 && preg_match( '~^([^a-zA-Z0-9\s\\\\]).*\1[imsxADSUXJu]*e[imsxADSUXJu]*$~sD', $pattern ) ) {
+					self::append_rule( $rules, $offset, 'php_legacy_executable_replacement_review', __( 'A legacy regular expression uses an executable replacement modifier with a large literal. Review for embedded PHP code.', 'hard-guard-security' ), 85, $start );
+					$replacement_reported = true;
+				}
+			}
+		}
+		// Independent capabilities are review evidence, not proof of an exposed
+		// or unauthenticated console. Avoid treating database tools alone as malware.
+		if ( ! preg_match( '~\$(?:_(?:GET|POST|REQUEST|FILES|COOKIE)|HTTP_(?:GET|POST|POST_FILES|COOKIE)_VARS)\b~', $code, $request, PREG_OFFSET_CAPTURE ) ) { return; }
+		$command = preg_match( '~(?<![\w$:>])(?:shell_exec|system|passthru|exec|popen|proc_open)\s*\(\s*+@?\s*+(?:\$|[a-zA-Z_][a-zA-Z0-9_]*\s*\()~i', $code );
+		$navigation = preg_match( '~(?<![\w$:>])(?:chdir|opendir|readdir|scandir|glob|getcwd)\s*\(~i', $code );
+		$read = preg_match( '~(?<![\w$:>])(?:readfile|file_get_contents|fread|fpassthru|file)\s*\(~i', $code );
+		$write = preg_match( '~(?<![\w$:>])(?:file_put_contents|fwrite|unlink|chmod|rename|copy|move_uploaded_file|symlink)\s*\(~i', $code );
+		$command_count = preg_match_all( '~(?<![\w$:>])(?:shell_exec|system|passthru|exec|popen|proc_open)\s*\(~i', $code );
+		$runtime = preg_match( '~\b(?:error_reporting|ini_set|set_time_limit)\s*\(~i', $code );
+		$decoded_input = preg_match( '~\b(?:base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin)\s*\(~i', $code );
+		$interactive_form = $command && false !== stripos( $content, '<form' ) && preg_match( '~<form\b~i', self::without_nonvisible_markup( self::inline_markup_view( $content ) ) );
+		foreach ( $rules as $existing ) {
+			if ( ( 'request_execution' === self::risk_group( $existing['code'] ) && $existing['score'] >= 85 ) || 'php_obfuscated_webshell_capabilities' === $existing['code'] ) { return; }
+		}
+		if ( $command && ( ( $navigation && ( $read || $write ) ) || ( $command_count >= 2 && $runtime && $read ) || ( $interactive_form && ( $navigation || $decoded_input ) ) ) ) {
+			self::append_rule( $rules, $offset, 'php_interactive_shell_capabilities_review', __( 'PHP combines web request handling and system-command execution with filesystem, decoding or interactive-console indicators. Review authorization and purpose.', 'hard-guard-security' ), 85, (int) $request[0][1] );
+		} elseif ( $navigation && $read && $write && $runtime && preg_match( '~\b(?:readfile|fpassthru|move_uploaded_file|chmod|unlink)\s*\(~i', $code ) ) {
+			self::append_rule( $rules, $offset, 'php_file_manager_capabilities_review', __( 'PHP combines web request handling, filesystem navigation, file reads and writes, and runtime-setting changes. Review this file manager.', 'hard-guard-security' ), 55, (int) $request[0][1] );
+		}
+	}
+
+	/** Review old PHP short tags even when the host disables short_open_tag. */
+	private static function analyse_short_tag_review( string $content, array &$rules, ?int &$offset ): void {
+		if ( ! preg_match( '~<\?(?!php\b|=|xml\b)(?=[\s$@/])~i', $content ) ) { return; }
+		// Only reinterpret short-tag candidates inside inline HTML, never inside
+		// normal PHP comments/strings. Skip common documentation and markup blocks.
+		$position = 0;
+		foreach ( token_get_all( $content ) as $token ) {
+			$text = is_array( $token ) ? $token[1] : $token;
+			if ( is_array( $token ) && T_INLINE_HTML === $token[0] ) {
+				$visible = self::without_nonvisible_markup( $text );
+				if ( preg_match( '~<\?(?!php\b|=|xml\b)(?=[\s$@/])~i', $visible, $match, PREG_OFFSET_CAPTURE ) ) {
+					$start = (int) $match[0][1];
+					// Only a candidate view, no changes to the original source or INI settings.
+					$sample = preg_replace( '~<\?(?!php\b|=|xml\b)(?=[\s$@/])~i', '<?php ', substr( $text, $start ) );
+					if ( is_string( $sample ) ) {
+						$view = self::php_executable_view( $sample );
+						$local = array(); $local_offset = null;
+						self::analyse_webshell_review( $sample, $view, $local, $local_offset );
+						self::analyse_php_flows( $view, $local, $local_offset );
+						foreach ( $local as $rule ) {
+							self::append_rule( $rules, $offset, $rule['code'], $rule['label'], $rule['score'], $position + $start );
+						}
+					}
+					// One alternate view per file keeps additional tokenization bounded.
+					return;
+				}
+			}
+			$position += strlen( $text );
+		}
+	}
+
 	/** Detect tightly coupled executable writes and indirect decoding without running scanned PHP. */
 	private static function analyse_payload_loaders( string $source, string $code, array &$rules, ?int &$offset ): void {
 		// Require an actual nested read/write call, a literal executable destination,
 		// an HTTP(S) URL (possibly split into literals), and request data in that URL.
 		$write = <<<'REGEX'
-~(?<![\w:$>])file_put_contents\s*\(\s*(['"])[^'"\r\n]{1,240}\.(?:php[0-9]*|phtml|pht|phar|phps|inc)\1\s*,\s*@?\s*file_get_contents\s*\(\s*~i
+~(?<![\w:$>])file_put_contents\s*\(\s*(['"])[^'"\r\n]{1,240}\.(?:php[0-9]*|phtml|pht|phar|phps|inc)\1\s*,\s*+@?\s*+file_get_contents\s*\(\s*~i
 REGEX;
 		$cursor = 0;
 		for ( $i = 0; $i < 128 && preg_match( $write, $source, $hit, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
 			$start = (int) $hit[0][1];
 			$cursor = $start + strlen( $hit[0][0] );
-			if ( ! preg_match( '~^file_put_contents\s*\(\s*,\s*@?\s*file_get_contents\s*\(\s*$~i', substr( $code, $start, $cursor - $start ) ) ) { continue; }
+			if ( ! preg_match( '~^file_put_contents\s*\(\s*,\s*+@?\s*+file_get_contents\s*\(\s*$~i', substr( $code, $start, $cursor - $start ) ) ) { continue; }
 			$url = substr( $source, $cursor, 2048 );
 			// Accept only simple literal concatenations followed by a direct request value.
 			if ( ! preg_match( '~^((?:[\'\"][^\'\"\\\\\r\n]{1,512}[\'\"]\s*\.\s*){1,16})(\$_(?:GET|POST|REQUEST|COOKIE)\s*\[\s*[\'\"][^\'\"\r\n]{1,128}[\'\"]\s*\])\s*\)~i', $url, $parts, PREG_OFFSET_CAPTURE ) ) { continue; }
@@ -478,7 +648,7 @@ REGEX;
 		// Resolve only simple literal aliases in a bounded window preceding eval.
 		// No PHP evaluation, payload decoding, dynamic invocation or network access.
 		$cursor = 0;
-		for ( $i = 0; $i < 128 && preg_match( '~\beval\s*\(\s*@?\s*(\$[a-z_][a-z0-9_]*)\s*\(\s*@?\s*(\$[a-z_][a-z0-9_]*)\s*\(~i', $code, $hit, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+		for ( $i = 0; $i < 128 && preg_match( '~\beval\s*\(\s*+@?\s*+(\$[a-z_][a-z0-9_]*)\s*\(\s*+@?\s*+(\$[a-z_][a-z0-9_]*)\s*\(~i', $code, $hit, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
 			$start = (int) $hit[0][1];
 			$cursor = $start + strlen( $hit[0][0] );
 			$base = max( 0, $start - 16384 );
@@ -495,7 +665,7 @@ REGEX;
 	/** Bounded, straight-line response-to-eval indicator. Never retrieve or evaluate content. */
 	private static function analyse_remote_response_flow( string $code, array &$rules, ?int &$offset ): void {
 		$cursor = 0;
-		for ( $i = 0; $i < 128 && preg_match( '~(\$[a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*@?\s*(?:curl_exec|wp_remote_retrieve_body)\s*\([^;{}]{0,600}\)\s*;~i', $code, $hit, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+		for ( $i = 0; $i < 128 && preg_match( '~(\$[a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*+@?\s*+(?:curl_exec|wp_remote_retrieve_body)\s*\([^;{}]{0,600}\)\s*;~i', $code, $hit, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
 			$start = (int) $hit[0][1];
 			$cursor = $start + strlen( $hit[0][0] );
 			$tainted = array( $hit[1][0] => true );
@@ -506,7 +676,7 @@ REGEX;
 					$tail = substr( $tail, strlen( $copy[0] ) );
 					continue;
 				}
-				if ( preg_match( '~^\s*@?\s*eval\s*\(\s*(\$[a-zA-Z_][a-zA-Z0-9_]*)\s*\)~i', $tail, $sink ) && isset( $tainted[$sink[1]] ) ) {
+				if ( preg_match( '~^\s*+@?\s*+eval\s*\(\s*(\$[a-zA-Z_][a-zA-Z0-9_]*)\s*\)~i', $tail, $sink ) && isset( $tainted[$sink[1]] ) ) {
 					self::append_rule( $rules, $offset, 'php_remote_response_eval', __( 'A retrieved response appears to reach PHP code evaluation through a local assignment chain.', 'hard-guard-security' ), 110, $start );
 					return;
 				}
@@ -928,14 +1098,15 @@ REGEX;
 	/** Correlated evidence should not inflate severity just because several rules describe it. */
 	public static function risk_group( string $code ): string {
 		$groups = array(
-			'decoded_execution' => array( 'decoder_execution_chain', 'indirect_decoder_execution', 'php_obfuscated_decoder_execution', 'db_decoder_execution_chain', 'db_structured_decoder_execution' ),
+			'decoded_execution' => array( 'decoder_execution_chain', 'indirect_decoder_execution', 'php_obfuscated_decoder_execution', 'php_nested_decoder_execution', 'php_eval_decoder_review', 'php_packed_eval_literal_review', 'db_decoder_execution_chain', 'db_structured_decoder_execution' ),
 			'js_execution' => array( 'js_decoded_chain_execution', 'js_decoded_execution', 'js_decoded_alias_execution', 'js_obfuscated_execution', 'db_obfuscated_js_execution', 'obfuscated_inline_js_loader' ),
 			'request_execution' => array( 'php_request_import_command_console', 'php_legacy_request_shell_review', 'php_request_alias_chain', 'php_request_alias_execution', 'php_request_alias_include', 'request_command_execution', 'request_code_evaluation', 'request_dynamic_include' ),
 			'js_redirect' => array( 'js_obfuscated_redirect', 'db_obfuscated_redirect', 'db_decoded_redirect_target', 'db_decoded_external_redirect' ),
 			'js_script_insertion' => array( 'js_decoded_script_insertion', 'js_decoded_attribute_gated_loader', 'db_dynamic_remote_script' ),
 			'php_remote_execution' => array( 'php_encrypted_remote_execution_review', 'php_remote_response_eval' ),
 			'js_form' => array( 'js_checkout_decoded_transport', 'js_form_collection_transport', 'js_form_decoded_transport' ),
-			'upload_write' => array( 'php_unsafe_upload_write', 'php_shell_upload_write' ),
+			'webshell_capabilities' => array( 'php_webshell_capability_cluster', 'php_interactive_shell_capabilities_review', 'php_file_manager_capabilities_review' ),
+			'upload_write' => array( 'php_unsafe_upload_write', 'php_shell_upload_write', 'php_obfuscated_webshell_capabilities' ),
 			'admin_registration' => array( 'wordpress_admin_registration_change', 'wordpress_admin_registration_backdoor' ),
 			'auto_prepend' => array( 'sc_hidden_auto_prepend', 'php_auto_prepend_config', 'htaccess_auto_prepend_append' ),
 		);

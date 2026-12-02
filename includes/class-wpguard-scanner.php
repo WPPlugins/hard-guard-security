@@ -2311,6 +2311,16 @@ REGEX;
 				return __( 'Executable PHP-like file in the uploads directory.', 'hard-guard-security' );
 			case 'double_extension':
 				return __( 'File uses a media/document extension followed by an executable PHP extension.', 'hard-guard-security' );
+			case 'php_request_import_command_console':
+				return __( 'PHP imports request variables and executes a variable matching an HTML form field as a system command. Review for an exposed webshell.', 'hard-guard-security' );
+			case 'php_legacy_request_shell_review':
+				return __( 'PHP imports request variables and combines variable command execution with directory navigation. Review for a legacy webshell.', 'hard-guard-security' );
+			case 'markup_defacement_review':
+				return __( 'HTML contains an explicit defacement title and matching defacement metadata. Verify whether the page was replaced.', 'hard-guard-security' );
+			case 'php_unsafe_upload_write':
+				return __( 'PHP writes an uploaded file directly to a client-supplied filename. Review authorization, file-type checks and destination.', 'hard-guard-security' );
+			case 'php_shell_upload_write':
+				return __( 'PHP writes an uploaded file to a client-supplied filename and emits a shell-upload success message.', 'hard-guard-security' );
 			case 'php_remote_payload_write':
 				return __( 'Request-controlled remote data is downloaded directly into an executable PHP file.', 'hard-guard-security' );
 			case 'php_obfuscated_decoder_execution':
@@ -2451,6 +2461,11 @@ REGEX;
 			'context_static_security_headers',
 			'php_in_uploads',
 			'double_extension',
+			'php_request_import_command_console',
+			'php_legacy_request_shell_review',
+			'markup_defacement_review',
+			'php_unsafe_upload_write',
+			'php_shell_upload_write',
 			'php_remote_payload_write',
 			'php_obfuscated_decoder_execution',
 			'htaccess_malicious_script_whitelist',
@@ -2523,6 +2538,11 @@ REGEX;
 			'Recognized static security-header configuration associated with Really Simple Security; no other scanner indicators detected. Review header values separately.',
 			'Executable PHP-like file in the uploads directory.',
 			'File uses a media/document extension followed by an executable PHP extension.',
+			'PHP imports request variables and executes a variable matching an HTML form field as a system command. Review for an exposed webshell.',
+			'PHP imports request variables and combines variable command execution with directory navigation. Review for a legacy webshell.',
+			'HTML contains an explicit defacement title and matching defacement metadata. Verify whether the page was replaced.',
+			'PHP writes an uploaded file directly to a client-supplied filename. Review authorization, file-type checks and destination.',
+			'PHP writes an uploaded file to a client-supplied filename and emits a shell-upload success message.',
 			'Request-controlled remote data is downloaded directly into an executable PHP file.',
 			'PHP dynamically executes data processed by statically resolved decoder aliases.',
 			'.htaccess denies broad script access but publicly grants access to a list of unusual PHP filenames.',

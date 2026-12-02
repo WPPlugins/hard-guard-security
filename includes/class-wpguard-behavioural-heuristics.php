@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 final class WPGUARD_Behavioural_Heuristics {
-	public const ENGINE_VERSION = '3.3.4';
+	public const ENGINE_VERSION = '3.3.6';
 
 	/** Hide credential-like excerpts before truncation; no raw secret in a clipped window. */
 	public static function safe_report_excerpt( string $value, int $offset, string $context = '', int $before = 160 ): string {
@@ -152,6 +152,8 @@ final class WPGUARD_Behavioural_Heuristics {
 		);
 
 		self::analyse_php_flows( $code, $rules, $first_offset );
+		self::analyse_file_uploads( $source, $code, $rules, $first_offset );
+		self::analyse_legacy_webshell( $content, $code, $rules, $first_offset );
 		self::analyse_payload_loaders( $source, $code, $rules, $first_offset );
 
 		// Correlate independent executable indicators, never decrypt or fetch data.
@@ -330,6 +332,124 @@ final class WPGUARD_Behavioural_Heuristics {
 		) );
 	}
 
+
+
+
+	/** Correlate legacy request-variable import, native command execution and an interactive UI. */
+	private static function analyse_legacy_webshell( string $content, string $code, array &$rules, ?int &$offset ): void {
+		// A bounded correlation, not a proof of authorization or complete taint tracking.
+		$import = <<<'REGEX'
+~(?<![\w$>:\\])(?:\\)?(?i:extract)\s*\(\s*\$(?:HTTP_(?:GET|POST)_VARS|_(?:GET|POST|REQUEST))\s*\)~
+REGEX;
+		if ( ! preg_match( $import, $code ) ) { return; }
+		$html = self::inline_markup_view( $content );
+		$html = self::without_nonvisible_markup( $html );
+		// Keep actual form controls, not text in PHP strings or HTML comments.
+		$form_fields = array();
+		$cursor = 0;
+		for ( $i = 0; $i < 128 && preg_match( '~<form\b[^>]{0,2048}>[\s\S]{0,24000}?</form\s*>~i', $html, $form, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+			$cursor = $form[0][1] + strlen( $form[0][0] );
+			preg_match_all( '~<(?:input|textarea)\b[^>]{0,2048}>~i', $form[0][0], $controls );
+			foreach ( array_slice( $controls[0], 0, 256 ) as $control ) {
+				if ( preg_match( '~\sname\s*=\s*(?:"([a-zA-Z_][a-zA-Z0-9_]*)"|\'([a-zA-Z_][a-zA-Z0-9_]*)\'|([a-zA-Z_][a-zA-Z0-9_]*)(?=\s|/?>))~i', $control, $name ) ) {
+					$field = $name[1] ?: ( $name[2] ?: $name[3] );
+					$form_fields[$field] = true;
+				}
+			}
+		}
+		$sink = <<<'REGEX'
+~(?<![\w$>:\\])(?:\\)?(?i:system|exec|shell_exec|passthru|popen|proc_open)\s*\(\s*(\$[a-zA-Z_][a-zA-Z0-9_]*)(?=\s*[,)]\s*)~
+REGEX;
+		$cursor = 0;
+		$review = null;
+		for ( $i = 0; $i < 128 && preg_match( $sink, $code, $hit, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+			$start = (int) $hit[0][1];
+			$cursor = $start + strlen( $hit[0][0] );
+			$base = max( 0, $start - 24000 );
+			$before = substr( $code, $base, $start - $base );
+			if ( ! preg_match( $import, $before ) ) { continue; }
+			$field = substr( $hit[1][0], 1 );
+			if ( isset( $form_fields[$field] ) ) {
+				self::append_rule( $rules, $offset, 'php_request_import_command_console', __( 'PHP imports request variables and executes a variable matching an HTML form field as a system command. Review for an exposed webshell.', 'hard-guard-security' ), 110, $start );
+				return;
+			}
+			// Older shells can generate the interface dynamically; require multiple
+			// filesystem-navigation capabilities before reporting a review indicator.
+			if ( preg_match( '~(?<![\w$>:])(?i:chdir)\s*\(~', $before ) && preg_match( '~(?<![\w$>:])(?i:opendir)\s*\(~', $before ) && preg_match( '~(?<![\w$>:])(?i:readdir)\s*\(~', $before ) ) { $review = $start; }
+		}
+		if ( null !== $review ) {
+			self::append_rule( $rules, $offset, 'php_legacy_request_shell_review', __( 'PHP imports request variables and combines variable command execution with directory navigation. Review for a legacy webshell.', 'hard-guard-security' ), 85, $review );
+		}
+	}
+
+	/** Keep literal markup and preserve byte offsets. Never render scanned content. */
+	private static function inline_markup_view( string $content ): string {
+		$html = '';
+		foreach ( token_get_all( $content ) as $token ) {
+			$text = is_array( $token ) ? $token[1] : $token;
+			$html .= is_array( $token ) && T_INLINE_HTML === $token[0] ? $text : self::blank( $text );
+		}
+		return $html;
+	}
+
+	private static function without_nonvisible_markup( string $content ): string {
+		return (string) preg_replace_callback( '~<!--.*?(?:-->|$)|<(script|style|template|pre|code)\b[^>]*>.*?(?:</\1\s*>|$)~is', static function ( $m ) { return self::blank( $m[0] ); }, $content );
+	}
+
+	/** Explicit defacement title plus corroborating defacement metadata; review only. */
+	private static function analyse_defacement_markup( string $content, array &$rules, ?int &$offset ): void {
+		if ( false === stripos( $content, '<title' ) || false === stripos( $content, '<meta' ) || false === stripos( $content, 'defaced' ) ) { return; }
+		$view = self::without_nonvisible_markup( $content );
+		if ( ! preg_match( '~<title\b[^>]{0,512}>\s*hacked\s+by\s+[^<\r\n]{1,256}</title\s*>~i', $view, $title, PREG_OFFSET_CAPTURE ) ) { return; }
+		$base = max( 0, $title[0][1] - 4096 );
+		$nearby = substr( $view, $base, 8192 );
+		preg_match_all( '~<meta\b[^>]{0,1024}>~i', $nearby, $tags );
+		foreach ( $tags[0] as $tag ) {
+			if ( preg_match( '~\sname\s*=\s*(?:"keywords"|\'keywords\'|keywords(?=\s|/?>))~i', $tag ) && preg_match( '~\scontent\s*=\s*(?:"defaced"|\'defaced\'|defaced(?=\s|/?>))~i', $tag ) ) {
+				self::append_rule( $rules, $offset, 'markup_defacement_review', __( 'HTML contains an explicit defacement title and matching defacement metadata. Verify whether the page was replaced.', 'hard-guard-security' ), 55, (int) $title[0][1] );
+				return;
+			}
+		}
+	}
+
+	/** Detect direct upload-to-client-filename writes, without executing the source. */
+	private static function analyse_file_uploads( string $source, string $code, array &$rules, ?int &$offset ): void {
+		if ( false === strpos( $code, '$_FILES' ) ) { return; }
+		// Require both arguments of the same native filesystem call, and the same
+		// upload field. Literal keys are inspected only in the comment-free source;
+		// the executable view must independently confirm the complete call structure.
+		$pattern = <<<'REGEX'
+~(?<![\w$\\])(?:\\)?(?i:copy|move_uploaded_file|rename)\s*\(\s*\$_FILES\s*\[\s*(['"])([a-zA-Z0-9_.-]{1,128})\1\s*\]\s*\[\s*(['"])tmp_name\3\s*\]\s*,\s*\$_FILES\s*\[\s*(['"])([a-zA-Z0-9_.-]{1,128})\4\s*\]\s*\[\s*(['"])name\6\s*\]\s*\)~
+REGEX;
+		$structure = <<<'REGEX'
+~^(?:\\)?(?i:copy|move_uploaded_file|rename)\s*\(\s*\$_FILES\s*\[\s*\]\s*\[\s*\]\s*,\s*\$_FILES\s*\[\s*\]\s*\[\s*\]\s*\)$~D
+REGEX;
+		$cursor = 0;
+		$best = null;
+		for ( $i = 0; $i < 128 && preg_match( $pattern, $source, $hit, PREG_OFFSET_CAPTURE, $cursor ); ++$i ) {
+			$start = (int) $hit[0][1];
+			$length = strlen( $hit[0][0] );
+			$cursor = $start + $length;
+			if ( $hit[2][0] !== $hit[5][0] || ! preg_match( $structure, substr( $code, $start, $length ) ) ) { continue; }
+			// Do not treat method calls, static calls, or namespaced lookalikes as native calls.
+			$before = substr( $code, max( 0, $start - 256 ), min( 256, $start ) );
+			if ( preg_match( '~(?:->|::|\\\\|\bfunction)\s*$~i', $before ) ) { continue; }
+			if ( null === $best ) { $best = $start; }
+			// A nearby executable echo of a shell-upload success message is additional
+			// evidence, not a prerequisite for the generic risky-write finding.
+			$after = substr( $source, $cursor, 512 );
+			if ( preg_match( '~\becho\s+([\'\"])[^\'\"\r\n]{0,160}\bshell\s+uploaded\b[^\'\"\r\n]{0,160}\1~i', $after, $message, PREG_OFFSET_CAPTURE ) ) {
+				$pos = $cursor + (int) $message[0][1];
+				if ( 0 === strcasecmp( 'echo', substr( $code, $pos, 4 ) ) ) {
+					self::append_rule( $rules, $offset, 'php_shell_upload_write', __( 'PHP writes an uploaded file to a client-supplied filename and emits a shell-upload success message.', 'hard-guard-security' ), 110, $start );
+					return;
+				}
+			}
+		}
+		if ( null !== $best ) {
+			self::append_rule( $rules, $offset, 'php_unsafe_upload_write', __( 'PHP writes an uploaded file directly to a client-supplied filename. Review authorization, file-type checks and destination.', 'hard-guard-security' ), 85, $best );
+		}
+	}
 
 	/** Detect tightly coupled executable writes and indirect decoding without running scanned PHP. */
 	private static function analyse_payload_loaders( string $source, string $code, array &$rules, ?int &$offset ): void {
@@ -747,6 +867,7 @@ REGEX;
 			$content = $html;
 		}
 		self::analyse_deceptive_markup( $content, $rules, $offset );
+		self::analyse_defacement_markup( $content, $rules, $offset );
 		if ( ! preg_match( '~<(?:a|iframe)\b~i', $content ) ) { return array( 'rules' => $rules, 'offset' => $offset ); }
 		$content = (string) preg_replace_callback( '~<!--.*?(?:-->|$)|<(script|style|textarea|title)\b[^>]*>.*?(?:</\1\s*>|$)~is', static function ( $m ) { return self::blank( $m[0] ); }, $content );
 		$pattern = <<<'REGEX'
@@ -809,11 +930,12 @@ REGEX;
 		$groups = array(
 			'decoded_execution' => array( 'decoder_execution_chain', 'indirect_decoder_execution', 'php_obfuscated_decoder_execution', 'db_decoder_execution_chain', 'db_structured_decoder_execution' ),
 			'js_execution' => array( 'js_decoded_chain_execution', 'js_decoded_execution', 'js_decoded_alias_execution', 'js_obfuscated_execution', 'db_obfuscated_js_execution', 'obfuscated_inline_js_loader' ),
-			'request_execution' => array( 'php_request_alias_chain', 'php_request_alias_execution', 'php_request_alias_include', 'request_command_execution', 'request_code_evaluation', 'request_dynamic_include' ),
+			'request_execution' => array( 'php_request_import_command_console', 'php_legacy_request_shell_review', 'php_request_alias_chain', 'php_request_alias_execution', 'php_request_alias_include', 'request_command_execution', 'request_code_evaluation', 'request_dynamic_include' ),
 			'js_redirect' => array( 'js_obfuscated_redirect', 'db_obfuscated_redirect', 'db_decoded_redirect_target', 'db_decoded_external_redirect' ),
 			'js_script_insertion' => array( 'js_decoded_script_insertion', 'js_decoded_attribute_gated_loader', 'db_dynamic_remote_script' ),
 			'php_remote_execution' => array( 'php_encrypted_remote_execution_review', 'php_remote_response_eval' ),
 			'js_form' => array( 'js_checkout_decoded_transport', 'js_form_collection_transport', 'js_form_decoded_transport' ),
+			'upload_write' => array( 'php_unsafe_upload_write', 'php_shell_upload_write' ),
 			'admin_registration' => array( 'wordpress_admin_registration_change', 'wordpress_admin_registration_backdoor' ),
 			'auto_prepend' => array( 'sc_hidden_auto_prepend', 'php_auto_prepend_config', 'htaccess_auto_prepend_append' ),
 		);

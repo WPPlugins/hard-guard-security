@@ -5,7 +5,7 @@ Tags: security, malware scanner, vulnerability scanner, login security, two-fact
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.18.14.38
+Stable tag: 1.18.14.40
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -211,6 +211,12 @@ Only when "Delete all Hard Guard Security data during uninstall" is enabled. Man
 Yes. Define `WPGUARD_DONATE_URL`, use the `wpguard_donate_url` filter, or return an empty string to hide donation links.
 
 == Changelog ==
+= 1.18.14.40 =
+* Malware Scanner: Behavioural Heuristics Engine 3.3.6 – Legacy Webshell Detection Update. Correlate request-variable imports with variable system-command execution and interactive form fields or directory navigation. Add a conservative defacement review indicator for matching HTML title and metadata. Preserve upload detection, scan coverage and reporting. Static indicators do not establish authorization or complete data flow. No new dependencies.
+
+= 1.18.14.39 =
+* Malware Scanner: Behavioural Heuristics Engine 3.3.5 – Malicious File Upload Detection. Detect direct native filesystem writes from an uploaded temporary file to its client-supplied filename; escalate when executable code also emits a shell-upload success message. Ignore comments, quoted examples and ordinary WordPress upload API calls for this rule. Findings are static review indicators, not proof of missing authorization or complete upload-flow analysis. No new dependencies or scan status changes.
+
 = 1.18.14.38 =
 * Malware Scanner: Large File Message Clarity Update. Clarify successful memory-efficient windowed analysis of all bytes and verified integrity while retaining the note that some whole-file context checks may be limited. No changes to detection rules, scan status logic or Behavioural Heuristics Engine 3.3.4.
 
